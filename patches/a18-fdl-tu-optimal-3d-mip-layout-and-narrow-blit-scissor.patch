@@ -1,0 +1,1006 @@
+From: Karmjit Mahil <karmjit.mahil@igalia.com>
+Subject: fdl/tu: optimal 3D mip layout and narrow linear blit scissor fix
+
+1. Exhaustively select minimal-memory ARRAY_PITCH and MIN_LAYERSZ for 3D mip
+   chains while clamping MIN_LAYERSZ within hardware limits (fixes 3D texture
+   artifacts and reduces 3D mip memory footprint).
+2. Clamp RB blit scissor width to row_width - 1 for narrow linear 3D mip tails.
+
+Based on: Mesa MR !47073
+---
+diff --git a/src/freedreno/fdl/fd6_layout.c b/src/freedreno/fdl/fd6_layout.c
+index 19c38a2..6bca417 100644
+--- a/src/freedreno/fdl/fd6_layout.c
++++ b/src/freedreno/fdl/fd6_layout.c
+@@ -79,6 +79,7 @@ static void
+ fdl6_tile_alignment(struct fdl_layout *layout, uint32_t *heightalign)
+ {
+    layout->pitchalign = fdl_cpp_shift(layout);
++   layout->has_tile_pitchalign_floor = true;
+    *heightalign = 16;
+ 
+    if (fdl6_is_r8g8_layout(layout) || layout->cpp == 1) {
+@@ -91,6 +92,254 @@ fdl6_tile_alignment(struct fdl_layout *layout, uint32_t *heightalign)
+    layout->base_align = 4096;
+ }
+ 
++/* MIN_LAYERSZ works in 4 KiB units. */
++#define FDL6_MIN_LAYERSZ_ALIGN_SHIFT 12
++
++static inline uint32_t
++fdl6_slice_size(uint64_t slice_0_size, uint32_t min_layersz, uint32_t level)
++{
++   return align64(MAX2((uint32_t)(slice_0_size >> (2 * level)), min_layersz),
++                  1 << FDL6_MIN_LAYERSZ_ALIGN_SHIFT);
++}
++
++static uint32_t
++fdl6_level_rows(const struct fdl_layout *layout,
++                const struct fdl_image_params *params, uint32_t level,
++                uint32_t heightalign)
++{
++   uint32_t nblocksy = util_format_get_nblocksy(
++      params->format, u_minify(params->height0, level));
++
++   if (fdl_tile_mode(layout, level))
++      nblocksy = align(nblocksy, heightalign);
++
++   /* The blits used for mem<->gmem work at a granularity of
++    * 16x4, which can cause faults due to over-fetch on the
++    * last level.  The simple solution is to over-allocate a
++    * bit the last level to ensure any over-fetch is harmless.
++    * The pitch is already sufficiently aligned, but height
++    * may not be. note this only matters if last level is linear
++    */
++   if (level == params->mip_levels - 1)
++      nblocksy = align(nblocksy, 4);
++
++   return nblocksy;
++}
++
++static inline uint32_t
++fdl6_min_pitch0(struct fdl_layout *layout, uint32_t row_bytes,
++                uint32_t pitchalign)
++{
++   layout->pitchalign = pitchalign;
++   return align(row_bytes, 1u << fdl_pitch_align(layout, 0));
++}
++
++static void
++fdl6_level_min_slice_sizes(
++   const struct fdl_layout *layout, const struct fdl_image_params *params,
++   uint32_t heightalign,
++   uint32_t per_level_slice_need[static FDL_MAX_MIP_LEVELS])
++{
++   for (uint32_t l = 0; l < params->mip_levels; l++)
++      per_level_slice_need[l] = align(
++         fdl6_level_rows(layout, params, l, heightalign) * fdl_pitch(layout, l),
++         4096);
++}
++
++/* The pitch must be derivable starting from any level of the chain to
++ * accommodate views with non zero baseMipLevel.
++ */
++static void
++fdl6_pitch_repair(uint32_t *pitch_0, const struct fdl_layout *layout,
++                  uint32_t mip_levels)
++{
++   for (uint32_t l = 0; l + 1 < mip_levels; l++) {
++      const uint32_t pitch_l = u_minify(*pitch_0, l);
++
++      const uint32_t align_a = 1u << fdl_pitch_align(layout, l);
++      const uint32_t align_b = 1u << fdl_pitch_align(layout, l + 1);
++
++      /* The view programs level l at align(pitch_l, align_a) and derives level
++       * l+1 from that; the image packs level l+1 straight from pitch_l.
++       */
++      const uint32_t view_b =
++         align(u_minify(align(pitch_l, align_a), 1), align_b);
++      const uint32_t image_b = align(u_minify(pitch_l, 1), align_b);
++
++      if (view_b != image_b) {
++         uint32_t step;
++         if (align_a == align_b) {
++            /* Alignment is the same, so both levels are either tiled or linear.
++             * +1 and the alignments will make things compatible.
++             */
++            step = 1;
++         } else {
++            /* Transitioning from tiled to linear. */
++            assert(align_a >= 2 * align_b);
++
++            /* last_bad is the position at which view and image will last
++             * mismatch.
++             *
++             * E.g. align_a = 8, align_b = 4
++             * This is a simple example. In the real world align_{a,b} will
++             * always be in 256, 128, or 64.
++             *
++             * pitch_l = 9 = 1*8 + 1
++             * view = align(align(9, 8) >> 1, 4)
++             *      = align(16 >> 1, 4)
++             *      = align(8, 4)
++             *      = 8
++             * image = align(9 >> 1, 4)
++             *       = align(4, 4)
++             *       = 4
++             *
++             * pitch_l = 10 = 1*8 + 2
++             * view = align(align(10, 8) >> 1, 4)
++             *      = align(16 >> 1, 4)
++             *      = align(8, 4)
++             *      = 8
++             * image = align(10 >> 1, 4)
++             *       = align(5, 4)
++             *       = 8
++             *
++             * position:  0   1  | 2    3    4    5    6    7
++             * status:    ok  bad| good good good good good good
++             *
++             * To fix the mismatch we must bump up pitch_l so that after
++             * halving and being aligned up, it falls at a valid position.
++             *
++             * last_bad = 8 - (4 << 1) + 1 = 1
++             * So we must fall on position 2 (last_bad + 1)
++             */
++            const uint32_t last_bad = align_a - (align_b << 1) + 1;
++            step = last_bad + 1 - (pitch_l % align_a);
++         }
++
++         *pitch_0 = (pitch_l + step) << l;
++      }
++   }
++}
++
++/* Finds the optimal ARRAY_PITCH (i.e. slice 0 size), and MIN_LAYERSZ (i.e.
++ * clamp).
++ */
++static uint64_t
++fdl6_optimize_slices(const struct fdl_layout *layout,
++                     const struct fdl_image_params *params,
++                     uint32_t heightalign, uint64_t *out_array_pitch,
++                     uint32_t *out_clamp)
++{
++   const uint32_t KiB_4 = 1 << FDL6_MIN_LAYERSZ_ALIGN_SHIFT;
++   uint32_t per_level_slice_need[FDL_MAX_MIP_LEVELS];
++
++   fdl6_level_min_slice_sizes(layout, params, heightalign,
++                              per_level_slice_need);
++
++   /* At first sight a smaller ARRAY_PITCH (i.e. slice size at mip-level 0)
++    * would seem the best, and we would want to set it closest to the
++    * actually need size, however this might required a bigger MIN_LAYERSZ
++    * which would end up wasting more memory in the miptail.
++    * So we need to optimize for both. For any given MIN_LAYERSZ a smaller
++    * ARRAY_PITCH will use less memory so we can find the optimal ARRAY_PITCH
++    * for all MIN_LAYERSZ (of which we have just 15 values, 0 is the same as
++    * 1) and pick the combination which uses the least memory.
++    */
++   uint64_t min_total = UINT64_MAX;
++   uint64_t best_pitch = 0;
++   uint32_t best_clamp = 0;
++
++   for (uint32_t i = 1; i < 16; i++) {
++      uint32_t clamp = i << FDL6_MIN_LAYERSZ_ALIGN_SHIFT;
++      uint64_t slice_0_size = 0;
++
++      /* Find the lower bound for slice_0_size (ARRAY_PITCH) which covers the
++       * required memory.  need[l] might not always quarter per level and the
++       * per level alignment increases at each level.  We can't just use
++       * level 0 or the aligned need of the last unclamped level, we have to
++       * loop through all of them.
++       */
++      for (uint32_t l = 0; l < params->mip_levels; l++) {
++         if (per_level_slice_need[l] > clamp) {
++            const uint64_t need = per_level_slice_need[l];
++            const uint64_t slice_l_size = (need - (KiB_4 - 1)) << (2 * l);
++
++            /* The hw rounds slice_size[l] up to 4 KiB, so a derived size just
++             * below it, after alignment can actually cover the need.
++             */
++            slice_0_size = MAX2(slice_0_size, slice_l_size);
++         }
++      }
++      slice_0_size = align64(slice_0_size, KiB_4);
++
++      uint64_t total = 0;
++      for (uint32_t l = 0; l < params->mip_levels; l++) {
++         const uint64_t slice_size = fdl6_slice_size(slice_0_size, clamp, l);
++         const uint64_t slice_count = u_minify(params->depth0, l);
++         total += slice_size * slice_count;
++      }
++
++      if (total < min_total) {
++         min_total = total;
++         best_pitch = slice_0_size;
++         best_clamp = clamp;
++      }
++   }
++
++   *out_array_pitch = best_pitch;
++   *out_clamp = best_clamp;
++
++   return min_total;
++}
++
++static void
++fdl6_optimize_3d_mip(struct fdl_layout *layout,
++                     const struct fdl_image_params *params,
++                     uint32_t heightalign, uint64_t *out_array_pitch,
++                     uint32_t *out_min_layersz)
++{
++   const uint32_t tile_align = fdl_tile_pitch_align(layout);
++   const uint32_t row_bytes =
++      util_format_get_nblocksx(params->format, params->width0) * layout->cpp;
++
++   uint64_t min_total = UINT64_MAX;
++   uint32_t best_pa = FDL_PITCHALIGN_MIN, best_p0 = 0, best_clamp = 0;
++   uint64_t best_ap = 0;
++
++   /* A smaller pitch alignment might not necessarily be better as it can
++    * increase pitch0. We have to try each one to see which is best.
++    */
++   /* TODO: We can prune the `pa`s here and saves one clamp sweep per dropped
++    * `pa`, roughly 300-500 ns for 3 candidates, and about half that for 2
++    * R8/R8G8 candidate case.
++    * A dominates B when A's needs are smaller or equal at every level and
++    * either A is smaller somewhere or has the finer floor.
++    */
++   for (uint32_t pa = FDL_PITCHALIGN_MIN; pa <= tile_align; pa++) {
++      uint64_t array_pitch;
++      uint32_t min_layersz;
++
++      layout->pitch0 = fdl6_min_pitch0(layout, row_bytes, pa);
++      fdl6_pitch_repair(&layout->pitch0, layout, params->mip_levels);
++
++      const uint64_t total = fdl6_optimize_slices(layout, params, heightalign,
++                                                  &array_pitch, &min_layersz);
++
++      if (total < min_total || (total == min_total && pa < best_pa)) {
++         min_total = total;
++         best_pa = pa;
++         best_p0 = layout->pitch0;
++         best_ap = array_pitch;
++         best_clamp = min_layersz;
++      }
++   }
++
++   layout->pitchalign = best_pa;
++   layout->pitch0 = best_p0;
++
++   *out_array_pitch = best_ap;
++   *out_min_layersz = best_clamp;
++}
++
+ /* NOTE: good way to test this is:  (for example)
+  *  piglit/bin/texelFetch fs sampler3D 100x100x8
+  */
+@@ -215,6 +464,9 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+ 
+    fdl_set_pitchalign(layout, layout->pitchalign + 6);
+ 
++   if (params->is_3d && params->mip_levels > 1)
++      fdl_set_pitchalign(layout, FDL_PITCHALIGN_MIN);
++
+    if (explicit_layout) {
+       offset = explicit_layout->offset;
+       layout->pitch0 = explicit_layout->pitch;
+@@ -247,9 +499,21 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+       layout->ubwc_layer_size = 0;
+    }
+ 
+-   uint32_t min_3d_layer_size = 0;
+    bool in_sparse_miptail = false;
+ 
++   uint64_t array_pitch = 0;
++   uint32_t min_layersz = 0;
++
++   if (params->is_3d) {
++      if (params->mip_levels > 1 && !explicit_layout) {
++         fdl6_optimize_3d_mip(layout, params, heightalign, &array_pitch,
++                              &min_layersz);
++      } else {
++         fdl6_optimize_slices(layout, params, heightalign, &array_pitch,
++                              &min_layersz);
++      }
++   }
++
+    for (uint32_t level = 0; level < params->mip_levels; level++) {
+       uint32_t depth = u_minify(params->depth0, level);
+       struct fdl_slice *slice = &layout->slices[level];
+@@ -274,19 +538,6 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+          assert(layout->size % 4096 == 0);
+       }
+ 
+-      if (tile_mode)
+-         nblocksy = align(nblocksy, heightalign);
+-
+-      /* The blits used for mem<->gmem work at a granularity of
+-       * 16x4, which can cause faults due to over-fetch on the
+-       * last level.  The simple solution is to over-allocate a
+-       * bit the last level to ensure any over-fetch is harmless.
+-       * The pitch is already sufficiently aligned, but height
+-       * may not be. note this only matters if last level is linear
+-       */
+-      if (level == params->mip_levels - 1)
+-         nblocksy = align(nblocksy, 4);
+-
+       slice->offset = offset + layout->size;
+ 
+       /* 1d array and 2d array textures must all have the same layer size for
+@@ -294,33 +545,11 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+        * until the value we specify in TEX_CONST_3_MIN_LAYERSZ, which is used to
+        * make sure that we follow alignment requirements after minification.
+        */
+-      if (params->is_3d) {
+-         if (level == 0) {
+-            slice->size0 = align(nblocksy * pitch, 4096);
+-         } else if (min_3d_layer_size) {
+-            slice->size0 = min_3d_layer_size;
+-         } else {
+-            /* Note: level * 2 for minifying in both X and Y. */
+-            slice->size0 = u_minify(layout->slices[0].size0, level * 2);
+-
+-            /* If this level didn't reduce the pitch by half, then fix it up,
+-             * and this is the end of layer size reduction.
+-             */
+-            uint32_t pitch = fdl_pitch(layout, level);
+-            if (pitch != fdl_pitch(layout, level - 1) / 2)
+-               min_3d_layer_size = slice->size0 = nblocksy * pitch;
+-
+-            /* If the height wouldn't be aligned, stay aligned instead */
+-            if (slice->size0 < nblocksy * pitch)
+-               min_3d_layer_size = slice->size0 = nblocksy * pitch;
+-
+-            /* If the size would become un-page-aligned, stay aligned instead. */
+-            if (align(slice->size0, 4096) != slice->size0)
+-               min_3d_layer_size = slice->size0 = align(slice->size0, 4096);
+-         }
+-      } else {
+-         slice->size0 = nblocksy * pitch;
+-      }
++      if (params->is_3d)
++         slice->size0 = fdl6_slice_size(array_pitch, min_layersz, level);
++      else
++         slice->size0 =
++            fdl6_level_rows(layout, params, level, heightalign) * pitch;
+ 
+       layout->size += slice->size0 * depth * layers_in_level;
+ 
+diff --git a/src/freedreno/fdl/fd6_layout_test.c b/src/freedreno/fdl/fd6_layout_test.c
+index ad6cbc1..7bafa2e 100644
+--- a/src/freedreno/fdl/fd6_layout_test.c
++++ b/src/freedreno/fdl/fd6_layout_test.c
+@@ -677,10 +677,10 @@ static const struct testcase
+                      {
+                         {.offset = 0, .pitch = 256, .size0 = 8192},
+                         {.offset = 262144, .pitch = 256, .size0 = 4096},
+-                        {.offset = 327680, .pitch = 256, .size0 = 4096},
+-                        {.offset = 360448, .pitch = 256, .size0 = 4096},
+-                        {.offset = 376832, .pitch = 256, .size0 = 4096},
+-                        {.offset = 385024, .pitch = 256},
++                        {.offset = 327680, .pitch = 128, .size0 = 4096},
++                        {.offset = 360448, .pitch = 128, .size0 = 4096},
++                        {.offset = 376832, .pitch = 128, .size0 = 4096},
++                        {.offset = 385024, .pitch = 128, .size0 = 4096}
+                      },
+                },
+          },
+@@ -702,10 +702,10 @@ static const struct testcase
+                         {.offset = 2097152, .pitch = 256, .size0 = 16384},
+                         {.offset = 2359296, .pitch = 256, .size0 = 8192},
+                         {.offset = 2424832, .pitch = 256, .size0 = 8192},
+-                        {.offset = 2457600, .pitch = 256, .size0 = 8192},
+-                        {.offset = 2473984, .pitch = 256},
+-                        {.offset = 2482176, .pitch = 256},
+-                        {.offset = 2490368, .pitch = 256},
++                        {.offset = 2457600, .pitch = 128, .size0 = 8192},
++                        {.offset = 2473984, .pitch = 128, .size0 = 8192},
++                        {.offset = 2482176, .pitch = 128, .size0 = 8192},
++                        {.offset = 2490368, .pitch = 128, .size0 = 8192}
+                      },
+                },
+          },
+@@ -723,14 +723,14 @@ static const struct testcase
+                   .depth0 = 32,
+                   .slices =
+                      {
+-                        {.offset = 0, .pitch = 256, .size0 = 32768},
+-                        {.offset = 1048576, .pitch = 256, .size0 = 16384},
+-                        {.offset = 1310720, .pitch = 256, .size0 = 16384},
+-                        {.offset = 1441792, .pitch = 256, .size0 = 16384},
+-                        {.offset = 1507328, .pitch = 256, .size0 = 16384},
+-                        {.offset = 1540096, .pitch = 256},
+-                        {.offset = 1556480, .pitch = 256},
+-                        {.offset = 1572864, .pitch = 256},
++                        {.offset = 0, .pitch = 64, .size0 = 8192},
++                        {.offset = 262144, .pitch = 64, .size0 = 4096},
++                        {.offset = 327680, .pitch = 64, .size0 = 4096},
++                        {.offset = 360448, .pitch = 64, .size0 = 4096},
++                        {.offset = 376832, .pitch = 64, .size0 = 4096},
++                        {.offset = 385024, .pitch = 64, .size0 = 4096},
++                        {.offset = 389120, .pitch = 64, .size0 = 4096},
++                        {.offset = 393216, .pitch = 64, .size0 = 4096}
+                      },
+                },
+          },
+@@ -753,12 +753,12 @@ static const struct testcase
+                         {.offset = 18874368, .pitch = 1024, .size0 = 32768},
+                         {.offset = 19136512, .pitch = 512, .size0 = 8192},
+                         {.offset = 19169280, .pitch = 256, .size0 = 4096},
+-                        {.offset = 19177472, .pitch = 256},
+-                        {.offset = 19181568, .pitch = 256},
+-                        {.offset = 19185664, .pitch = 256},
+-                        {.offset = 19189760, .pitch = 256},
+-                        {.offset = 19193856, .pitch = 256},
+-                        {.offset = 19197952, .pitch = 256},
++                        {.offset = 19177472, .pitch = 256, .size0 = 4096},
++                        {.offset = 19181568, .pitch = 256, .size0 = 4096},
++                        {.offset = 19185664, .pitch = 128, .size0 = 4096},
++                        {.offset = 19189760, .pitch = 128, .size0 = 4096},
++                        {.offset = 19193856, .pitch = 128, .size0 = 4096},
++                        {.offset = 19197952, .pitch = 128, .size0 = 4096}
+                      },
+                },
+          },
+@@ -781,12 +781,12 @@ static const struct testcase
+                      {
+                         {.offset = 0, .pitch = 512, .size0 = 73728},
+                         {.offset = 1179648, .pitch = 256, .size0 = 20480},
+-                        {.offset = 1343488, .pitch = 256, .size0 = 20480},
+-                        {.offset = 1425408, .pitch = 256, .size0 = 20480},
+-                        {.offset = 1466368, .pitch = 256},
+-                        {.offset = 1486848, .pitch = 256},
+-                        {.offset = 1507328, .pitch = 256},
+-                        {.offset = 1527808, .pitch = 256},
++                        {.offset = 1343488, .pitch = 256, .size0 = 8192},
++                        {.offset = 1376256, .pitch = 256, .size0 = 4096},
++                        {.offset = 1384448, .pitch = 128, .size0 = 4096},
++                        {.offset = 1388544, .pitch = 128, .size0 = 4096},
++                        {.offset = 1392640, .pitch = 128, .size0 = 4096},
++                        {.offset = 1396736, .pitch = 128, .size0 = 4096}
+                      },
+                },
+          },
+@@ -806,12 +806,12 @@ static const struct testcase
+                      {
+                         {.offset = 0, .pitch = 512, .size0 = 73728},
+                         {.offset = 1179648, .pitch = 256, .size0 = 20480},
+-                        {.offset = 1343488, .pitch = 256, .size0 = 20480},
+-                        {.offset = 1425408, .pitch = 256, .size0 = 20480},
+-                        {.offset = 1466368, .pitch = 256},
+-                        {.offset = 1486848, .pitch = 256},
+-                        {.offset = 1507328, .pitch = 256},
+-                        {.offset = 1527808, .pitch = 256},
++                        {.offset = 1343488, .pitch = 256, .size0 = 12288},
++                        {.offset = 1392640, .pitch = 256, .size0 = 12288},
++                        {.offset = 1417216, .pitch = 128, .size0 = 12288},
++                        {.offset = 1429504, .pitch = 128, .size0 = 12288},
++                        {.offset = 1441792, .pitch = 128, .size0 = 12288},
++                        {.offset = 1454080, .pitch = 128, .size0 = 12288}
+                      },
+                },
+          },
+@@ -838,10 +838,58 @@ static const struct testcase
+                         {.offset = 14548992, .pitch = 512, .size0 = 12288},
+                         {.offset = 14745600, .pitch = 256, .size0 = 12288},
+                         {.offset = 14843904, .pitch = 256, .size0 = 12288},
+-                        {.offset = 14893056, .pitch = 256, .size0 = 12288},
+-                        {.offset = 14917632, .pitch = 256},
+-                        {.offset = 14929920, .pitch = 256},
+-                        {.offset = 14942208, .pitch = 256},
++                        {.offset = 14893056, .pitch = 128, .size0 = 12288},
++                        {.offset = 14917632, .pitch = 128, .size0 = 12288},
++                        {.offset = 14929920, .pitch = 128, .size0 = 12288},
++                        {.offset = 14942208, .pitch = 128, .size0 = 12288}
++                     },
++               },
++         },
++
++         /* NPOT 3D mip case where the hardware rounds each derived slice
++          * size up to 4K.
++          */
++         {
++            .format = PIPE_FORMAT_R8G8B8A8_UNORM,
++            .is_3d = true,
++            .layout =
++               {
++                  .tile_mode = TILE6_3,
++                  .ubwc = false,
++                  .width0 = 65,
++                  .height0 = 65,
++                  .depth0 = 9,
++                  .slices =
++                     {
++                        {.offset = 0, .pitch = 512, .size0 = 40960},
++                        {.offset = 368640, .pitch = 256, .size0 = 12288},
++                        {.offset = 417792, .pitch = 256, .size0 = 4096},
++                        {.offset = 425984, .pitch = 128, .size0 = 4096},
++                        {.offset = 430080, .pitch = 128, .size0 = 4096},
++                        {.offset = 434176, .pitch = 128, .size0 = 4096},
++                        {.offset = 438272, .pitch = 128, .size0 = 4096}
++                     },
++               },
++         },
++         {
++            .format = PIPE_FORMAT_R8G8B8A8_UNORM,
++            .is_3d = true,
++            .layout =
++               {
++                  .tile_mode = TILE6_3,
++                  .ubwc = false,
++                  .width0 = 76,
++                  .height0 = 76,
++                  .depth0 = 9,
++                  .slices =
++                     {
++                        {.offset = 0, .pitch = 512, .size0 = 40960},
++                        {.offset = 368640, .pitch = 256, .size0 = 12288},
++                        {.offset = 417792, .pitch = 256, .size0 = 8192},
++                        {.offset = 434176, .pitch = 128, .size0 = 8192},
++                        {.offset = 442368, .pitch = 128, .size0 = 8192},
++                        {.offset = 450560, .pitch = 128, .size0 = 8192},
++                        {.offset = 458752, .pitch = 128, .size0 = 8192}
+                      },
+                },
+          },
+@@ -886,14 +934,14 @@ static const struct testcase
+                   .depth0 = 8,
+                   .slices =
+                      {
+-                        {.offset = 0, .pitch = 3072, .size0 = 49152},
+-                        {.offset = 393216, .pitch = 2048, .size0 = 32768},
+-                        {.offset = 524288, .pitch = 1024, .size0 = 32768},
+-                        {.offset = 589824, .pitch = 1024},
+-                        {.offset = 622592, .pitch = 1024},
+-                        {.offset = 655360, .pitch = 1024},
+-                        {.offset = 688128, .pitch = 1024},
+-                        {.offset = 720896, .pitch = 1024},
++                        {.offset = 0, .pitch = 2304, .size0 = 36864},
++                        {.offset = 294912, .pitch = 1280, .size0 = 20480},
++                        {.offset = 376832, .pitch = 768, .size0 = 20480},
++                        {.offset = 417792, .pitch = 512, .size0 = 20480},
++                        {.offset = 438272, .pitch = 256, .size0 = 20480},
++                        {.offset = 458752, .pitch = 128, .size0 = 20480},
++                        {.offset = 479232, .pitch = 128, .size0 = 20480},
++                        {.offset = 499712, .pitch = 128, .size0 = 20480}
+                      },
+                },
+          },
+@@ -980,13 +1028,37 @@ static const struct testcase
+                   .depth0 = 1,
+                   .slices =
+                      {
+-                        {.offset = 0, .pitch = 2048, .size0 = 163840},
+-                        {.offset = 163840, .pitch = 1024, .size0 = 49152},
+-                        {.offset = 212992, .pitch = 1024, .size0 = 49152},
+-                        {.offset = 262144, .pitch = 1024},
+-                        {.offset = 311296, .pitch = 1024},
+-                        {.offset = 360448, .pitch = 1024},
+-                        {.offset = 409600, .pitch = 1024},
++                        {.offset = 0, .pitch = 1280, .size0 = 135168},
++                        {.offset = 135168, .pitch = 768, .size0 = 36864},
++                        {.offset = 172032, .pitch = 512, .size0 = 16384},
++                        {.offset = 188416, .pitch = 256, .size0 = 16384},
++                        {.offset = 204800, .pitch = 128, .size0 = 16384},
++                        {.offset = 221184, .pitch = 128, .size0 = 16384},
++                        {.offset = 237568, .pitch = 128, .size0 = 16384}
++                     },
++               },
++         },
++
++         {
++            .format = PIPE_FORMAT_Z32_FLOAT,
++            .is_3d = true,
++            .layout =
++               {
++                  .tile_mode = TILE6_3,
++                  .ubwc = false,
++                  .width0 = 128,
++                  .height0 = 128,
++                  .depth0 = 32,
++                  .slices =
++                     {
++                        {.offset = 0, .pitch = 512, .size0 = 65536},
++                        {.offset = 2097152, .pitch = 256, .size0 = 16384},
++                        {.offset = 2359296, .pitch = 256, .size0 = 8192},
++                        {.offset = 2424832, .pitch = 256, .size0 = 8192},
++                        {.offset = 2457600, .pitch = 256, .size0 = 8192},
++                        {.offset = 2473984, .pitch = 256, .size0 = 8192},
++                        {.offset = 2482176, .pitch = 256, .size0 = 8192},
++                        {.offset = 2490368, .pitch = 256, .size0 = 8192}
+                      },
+                },
+          },
+diff --git a/src/freedreno/fdl/fd6_view.cc b/src/freedreno/fdl/fd6_view.cc
+index f6a14f7..4985c91 100644
+--- a/src/freedreno/fdl/fd6_view.cc
++++ b/src/freedreno/fdl/fd6_view.cc
+@@ -370,7 +370,7 @@ fdl6_view_init(struct fdl6_view *view, const struct fdl_layout **layouts,
+ 
+       if (args->type == FDL_VIEW_TYPE_3D) {
+          view->descriptor[3] |=
+-            A6XX_TEX_MEMOBJ_3_MIN_LAYERSZ(layout->slices[layout->mip_levels - 1].size0);
++            A6XX_TEX_MEMOBJ_3_MIN_LAYERSZ(fdl_min_layersz(layout));
+       }
+    } else if (CHIP >= A8XX) {
+       uint32_t *descriptor = view->descriptor;
+@@ -442,7 +442,8 @@ fdl6_view_init(struct fdl6_view *view, const struct fdl_layout **layouts,
+                              util_logbase2_ceil(args->filter_num_phases) / 2) |
+                           A8XX_TEX_MEMOBJ_7_DILATION(1);
+       } else if (args->type == FDL_VIEW_TYPE_3D) {
+-         descriptor[7] |= A8XX_TEX_MEMOBJ_7_MIN_ARRAY_SLIZE_OFFSET(layout->slices[layout->mip_levels - 1].size0);
++         descriptor[7] |=
++            A8XX_TEX_MEMOBJ_7_MIN_ARRAY_SLIZE_OFFSET(fdl_min_layersz(layout));
+       }
+ 
+       if (ubwc_enabled) {
+diff --git a/src/freedreno/fdl/freedreno_layout.h b/src/freedreno/fdl/freedreno_layout.h
+index 7cf7ea4..6796a79 100644
+--- a/src/freedreno/fdl/freedreno_layout.h
++++ b/src/freedreno/fdl/freedreno_layout.h
+@@ -142,6 +142,7 @@ struct fdl_layout {
+    bool layer_first : 1; /* see above description */
+    bool tile_all : 1;
+    bool is_mutable : 1;
++   bool has_tile_pitchalign_floor : 1;
+ 
+    /* Note that for tiled textures, beyond a certain mipmap level (ie.
+     * when width is less than block size) things switch to linear.  In
+@@ -179,6 +180,8 @@ struct fdl_layout {
+    uint32_t plane;
+ };
+ 
++#define FDL_PITCHALIGN_MIN 6 /* 64 B */
++
+ static inline uint32_t
+ fdl_cpp_shift(const struct fdl_layout *layout)
+ {
+@@ -186,10 +189,86 @@ fdl_cpp_shift(const struct fdl_layout *layout)
+    return layout->cpp_shift;
+ }
+ 
++static inline bool
++fdl_level_linear(const struct fdl_layout *layout, int level)
++{
++   if (layout->tile_all)
++      return false;
++
++   unsigned w = u_minify(layout->width0, level);
++   if (w < layout->linear_fallback_threshold_texels)
++      return true;
++
++   return false;
++}
++
++static inline uint32_t
++fdl_sparse_miptail_offset(const struct fdl_layout *layout)
++{
++   assert(layout->layer_first);
++
++   if (layout->mip_tail_first_lod == layout->mip_levels)
++      return layout->layer_size + layout->slices[0].offset;
++   else
++      return layout->slices[layout->mip_tail_first_lod].offset;
++}
++
++static inline uint32_t
++fdl_sparse_miptail_size(const struct fdl_layout *layout)
++{
++   assert(layout->layer_first);
++
++   if (layout->mip_tail_first_lod == layout->mip_levels)
++      return 0;
++   else
++      return layout->layer_size -
++             (layout->slices[layout->mip_tail_first_lod].offset -
++              layout->slices[0].offset);
++}
++
++static inline uint32_t
++fdl_tile_mode(const struct fdl_layout *layout, int level)
++{
++   if (layout->tile_mode && fdl_level_linear(layout, level))
++      return 0; /* linear */
++   else
++      return layout->tile_mode;
++}
++
++/* Single-sampled non-mutable R8G8 textures have a special UBWC block layout
++ * that's different from the normal cpp=2 layout. Return true if this layout
++ * is in use.
++ */
++static inline bool
++fdl6_is_r8g8_layout(const struct fdl_layout *layout)
++{
++   return layout->cpp == 2 &&
++          util_format_get_nr_components(layout->format) == 2 &&
++          !layout->is_mutable;
++}
++
++static inline unsigned
++fdl_tile_pitch_align(const struct fdl_layout *layout)
++{
++   if (layout->cpp == 1 || fdl6_is_r8g8_layout(layout))
++      return 7; /* 128 bytes */
++   return 8;    /* 265 bytes */
++}
++
++static inline unsigned
++fdl_pitch_align(const struct fdl_layout *layout, unsigned level)
++{
++   if (layout->has_tile_pitchalign_floor && fdl_tile_mode(layout, level))
++      return MAX2(layout->pitchalign, fdl_tile_pitch_align(layout));
++
++   return layout->pitchalign;
++}
++
+ static inline uint32_t
+ fdl_pitch(const struct fdl_layout *layout, unsigned level)
+ {
+-   return align(u_minify(layout->pitch0, level), 1 << layout->pitchalign);
++   return align(u_minify(layout->pitch0, level),
++                1 << fdl_pitch_align(layout, level));
+ }
+ 
+ #define RGB_TILE_WIDTH_ALIGNMENT  64
+@@ -213,6 +292,12 @@ fdl_layer_stride(const struct fdl_layout *layout, unsigned level)
+       return layout->slices[level].size0;
+ }
+ 
++static inline uint32_t
++fdl_min_layersz(const struct fdl_layout *layout)
++{
++   return layout->slices[layout->mip_levels - 1].size0;
++}
++
+ /* a2xx is special and needs PoT alignment for mipmaps: */
+ static inline uint32_t
+ fdl2_pitch(const struct fdl_layout *layout, unsigned level)
+@@ -260,52 +345,6 @@ fdl_linear_fallback_threshold_texels(struct fdl_layout *layout,
+              : FDL_LINEAR_FALLBACK_THRESHOLD;
+ }
+ 
+-static inline bool
+-fdl_level_linear(const struct fdl_layout *layout, int level)
+-{
+-   if (layout->tile_all)
+-      return false;
+-
+-   unsigned w = u_minify(layout->width0, level);
+-   if (w < layout->linear_fallback_threshold_texels)
+-      return true;
+-
+-   return false;
+-}
+-
+-static inline uint32_t
+-fdl_sparse_miptail_offset(const struct fdl_layout *layout)
+-{
+-   assert(layout->layer_first);
+-
+-   if (layout->mip_tail_first_lod == layout->mip_levels)
+-      return layout->layer_size + layout->slices[0].offset;
+-   else
+-      return layout->slices[layout->mip_tail_first_lod].offset;
+-}
+-
+-static inline uint32_t
+-fdl_sparse_miptail_size(const struct fdl_layout *layout)
+-{
+-   assert(layout->layer_first);
+-
+-   if (layout->mip_tail_first_lod == layout->mip_levels)
+-      return 0;
+-   else
+-      return layout->layer_size -
+-         (layout->slices[layout->mip_tail_first_lod].offset -
+-         layout->slices[0].offset);
+-}
+-
+-static inline uint32_t
+-fdl_tile_mode(const struct fdl_layout *layout, int level)
+-{
+-   if (layout->tile_mode && fdl_level_linear(layout, level))
+-      return 0; /* linear */
+-   else
+-      return layout->tile_mode;
+-}
+-
+ static inline bool
+ fdl_ubwc_enabled(const struct fdl_layout *layout, int level)
+ {
+@@ -330,7 +369,9 @@ fdl_set_pitchalign(struct fdl_layout *layout, unsigned pitchalign)
+ {
+    uint32_t nblocksx = util_format_get_nblocksx(layout->format, layout->width0);
+    layout->pitchalign = pitchalign;
+-   layout->pitch0 = align(nblocksx * layout->cpp, 1 << pitchalign);
++   layout->pitch0 =
++      align(nblocksx * layout->cpp, 1 << fdl_pitch_align(layout, 0));
++   assert(layout->pitch0 == fdl_pitch(layout, 0));
+ }
+ 
+ void fdl_dump_layout(struct fdl_layout *layout);
+@@ -345,18 +386,6 @@ void fdl6_get_ubwc_macrotile_size(const struct fdl_layout *layout,
+                                   uint32_t *macrotile_width,
+                                   uint32_t *macrotile_height);
+ 
+-/* Single-sampled non-mutable R8G8 textures have a special UBWC block layout
+- * that's different from the normal cpp=2 layout. Return true if this layout
+- * is in use.
+- */
+-static inline bool
+-fdl6_is_r8g8_layout(const struct fdl_layout *layout)
+-{
+-   return layout->cpp == 2 &&
+-          util_format_get_nr_components(layout->format) == 2 &&
+-          !layout->is_mutable;
+-}
+-
+ enum fdl_view_type {
+    FDL_VIEW_TYPE_1D = 0,
+    FDL_VIEW_TYPE_2D = 1,
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index c704734..44ccc05 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -6013,7 +6013,9 @@ tu_emit_blit(struct tu_cmd_buffer *cmd,
+             tu_create_fdm_bin_patchpoint(cmd, cs, 5, TU_FDM_SKIP_BINNING,
+                                          fdm_apply_blit_scissor<CHIP>, state);
+       } else if (scissor_per_layer) {
+-         tu6_emit_blit_scissor(cmd, cs, i, align_scissor);
++         uint32_t row_width =
++            fdl_view->pitch / util_format_get_blocksize(fdl_view->format);
++         tu6_emit_blit_scissor(cmd, cs, i, align_scissor, row_width);
+       }
+       event_blit_run<CHIP>(cmd, cs, attachment, fdl_view, i, separate_stencil);
+    }
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 9752e7b..e12272e 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -1202,7 +1202,7 @@ tu6_emit_render_cntl<A8XX>(struct tu_cmd_buffer *cmd,
+ 
+ void
+ tu6_emit_blit_scissor(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+-                      unsigned view, bool align)
++                      unsigned view, bool align, uint32_t row_width)
+ {
+    struct tu_physical_device *phys_dev = cmd->device->physical_device;
+    const VkRect2D *render_area = &cmd->state.render_areas[view];
+@@ -1229,6 +1229,8 @@ tu6_emit_blit_scissor(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+       y2 = ALIGN_POT(y2 + 1, phys_dev->info->gmem_align_h) - 1;
+    }
+ 
++   x2 = MIN2(x2, row_width - 1);
++
+    tu_cs_emit_regs(cs,
+                    A6XX_RB_RESOLVE_CNTL_1(.x = x1, .y = y1),
+                    A6XX_RB_RESOLVE_CNTL_2(.x = x2, .y = y2));
+@@ -2119,6 +2121,25 @@ tu6_emit_sysmem_unresolves(struct tu_cmd_buffer *cmd,
+       tu_cs_emit_wfi(cs);
+    }
+ }
++
++static uint32_t
++tu_subpass_gmem_row_width(struct tu_cmd_buffer *cmd)
++{
++   const struct tu_render_pass *pass = cmd->state.pass;
++   uint32_t row_width = UINT32_MAX;
++
++   for (uint32_t i = 0; i < pass->attachment_count; i++) {
++      const struct tu_render_pass_attachment *att = &pass->attachments[i];
++
++      if (!cmd->state.attachments[i] || (!att->gmem && !att->resolve_views))
++         continue;
++
++      row_width = MIN2(row_width, tu_image_view_row_width(cmd->state.attachments[i]));
++   }
++
++   return row_width;
++}
++
+ template <chip CHIP>
+ static void
+ tu6_emit_gmem_resolves(struct tu_cmd_buffer *cmd,
+@@ -2194,6 +2215,7 @@ tu6_emit_gmem_stores(struct tu_cmd_buffer *cmd,
+    bool per_layer_render_area = cmd->state.per_layer_render_area;
+ 
+    bool scissor_emitted = false;
++   uint32_t row_width = tu_subpass_gmem_row_width(cmd);
+ 
+    /* Resolve should happen before store in case BLIT_EVENT_STORE_AND_CLEAR is
+     * used for a store.
+@@ -2205,7 +2227,7 @@ tu6_emit_gmem_stores(struct tu_cmd_buffer *cmd,
+     */
+    if (subpass->resolve_attachments) {
+       if (!scissor_emitted && !per_layer_render_area) {
+-         tu6_emit_blit_scissor(cmd, cs, 0, true);
++         tu6_emit_blit_scissor(cmd, cs, 0, true, row_width);
+          scissor_emitted = true;
+       }
+       tu6_emit_gmem_resolves<CHIP>(cmd, subpass, resolve_group, cs);
+@@ -2216,7 +2238,7 @@ tu6_emit_gmem_stores(struct tu_cmd_buffer *cmd,
+       /* Note: att->cond_store_allowed implies at least one of att->store_* set */
+       if (pass->attachments[a].gmem && att->last_subpass_idx == subpass_idx) {
+          if (!scissor_emitted && !per_layer_render_area) {
+-            tu6_emit_blit_scissor(cmd, cs, 0, true);
++            tu6_emit_blit_scissor(cmd, cs, 0, true, row_width);
+             scissor_emitted = true;
+          }
+          tu_store_gmem_attachment<CHIP>(cmd, cs, resolve_group, a, a,
+@@ -7534,11 +7556,12 @@ tu_emit_subpass_begin_gmem(struct tu_cmd_buffer *cmd, struct tu_resolve_group *r
+ 
+    /* Emit gmem loads that are first used in this subpass. */
+    bool emitted_scissor = false;
++   uint32_t row_width = tu_subpass_gmem_row_width(cmd);
+    for (uint32_t i = 0; i < cmd->state.pass->attachment_count; ++i) {
+       struct tu_render_pass_attachment *att = &cmd->state.pass->attachments[i];
+       if ((att->load || att->load_stencil) && att->first_subpass_idx == subpass_idx) {
+          if (!emitted_scissor && !per_layer_render_area) {
+-            tu6_emit_blit_scissor(cmd, cs, 0, true);
++            tu6_emit_blit_scissor(cmd, cs, 0, true, row_width);
+             emitted_scissor = true;
+          }
+          tu_load_gmem_attachment<CHIP>(cmd, cs, resolve_group, i, i,
+@@ -7557,7 +7580,7 @@ tu_emit_subpass_begin_gmem(struct tu_cmd_buffer *cmd, struct tu_resolve_group *r
+          continue;
+ 
+       if (!emitted_scissor && !per_layer_render_area) {
+-         tu6_emit_blit_scissor(cmd, cs, 0, true);
++         tu6_emit_blit_scissor(cmd, cs, 0, true, row_width);
+          emitted_scissor = true;
+       }
+ 
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index 6706d98..a679a21 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -1003,7 +1003,8 @@ void tu6_emit_window_scissor(struct tu_cs *cs, uint32_t x1, uint32_t y1, uint32_
+ void tu6_emit_window_offset(struct tu_cs *cs, uint32_t x1, uint32_t y1);
+ 
+ void tu6_emit_blit_scissor(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+-                           unsigned view, bool align);
++                           unsigned view, bool align,
++                           uint32_t row_width = UINT32_MAX);
+ 
+ void tu_disable_draw_states(struct tu_cmd_buffer *cmd, struct tu_cs *cs);
+ 
+diff --git a/src/freedreno/vulkan/tu_image.h b/src/freedreno/vulkan/tu_image.h
+index 834ad29..38cc9ee 100644
+--- a/src/freedreno/vulkan/tu_image.h
++++ b/src/freedreno/vulkan/tu_image.h
+@@ -12,6 +12,8 @@
+ 
+ #include "tu_common.h"
+ 
++#include "util/format/u_format.h"
++
+ #include "fdl/freedreno_lrz_layout.h"
+ #include "tu_knl.h"
+ 
+@@ -119,6 +121,24 @@ tu_image_view_fdl_view(const struct tu_image_view *iview, bool stencil)
+    return stencil ? iview->view_stencil : iview->view_depth;
+ }
+ 
++static inline uint32_t
++tu_image_view_row_width(const struct tu_image_view *iview)
++{
++   const struct fdl6_view *view = tu_image_view_fdl_view(iview, false);
++   uint32_t row_width = view->pitch / util_format_get_blocksize(view->format);
++   assert(row_width >= view->width);
++
++   if (iview->image->vk.format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
++      const struct fdl6_view *stencil = tu_image_view_fdl_view(iview, true);
++      uint32_t stencil_width =
++         stencil->pitch / util_format_get_blocksize(stencil->format);
++      assert(stencil_width >= stencil->width);
++      row_width = MIN2(row_width, stencil_width);
++   }
++
++   return row_width;
++}
++
+ void
+ tu_image_view_init(struct tu_device *device,
+                    struct tu_image_view *iview,

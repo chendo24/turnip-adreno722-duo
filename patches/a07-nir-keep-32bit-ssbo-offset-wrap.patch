@@ -1,0 +1,27 @@
+From: K11MCH1 (via Droid-Deck/Drivers)
+Subject: nir/lower_explicit_io: keep 32-bit offset wrap with offset_shift
+
+Preserve ((index * stride) mod 2^32) >> shift for 32-bit offsets so
+vkd3d-proton raw buffer indices (such as UE5 Nanite cluster culling stores)
+are not dropped by robust buffer access.
+
+Source:
+https://github.com/Droid-Deck/Drivers/blob/main/patches/nir/0001-nir-lower-explicit-io-keep-32bit-offset-wrap.patch
+---
+diff --git a/src/compiler/nir/nir_lower_explicit_io.c b/src/compiler/nir/nir_lower_explicit_io.c
+index 0a8aa0d..7a898c3 100644
+--- a/src/compiler/nir/nir_lower_explicit_io.c
++++ b/src/compiler/nir/nir_lower_explicit_io.c
+@@ -1251,6 +1251,12 @@ explicit_io_offset_from_deref(nir_builder *b, nir_deref_instr *deref,
+          offset = nir_amul_imm(b, index, stride);
+       }
+ 
++      /* Keep ((index * stride) mod 2^32) >> shift: vkd3d-proton raw buffer
++       * indices rely on the 32-bit byte offset wrapping.
++       */
++      if (shift && offset_bit_size == 32)
++         offset = nir_iand_imm(b, offset, UINT32_MAX >> shift);
++
+       return offset;
+    }
+ 

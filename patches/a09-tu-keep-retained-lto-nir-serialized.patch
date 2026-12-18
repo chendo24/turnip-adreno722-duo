@@ -1,0 +1,288 @@
+From: xlulx (via Droid-Deck/Drivers), adapted for Turnip Duo
+Subject: tu: keep retained link-time optimization NIR serialized
+
+Store retained GPL link-time optimization NIR as one serialized blob per
+stage instead of live ralloc slabs so heavy pipeline library pre-warming
+(e.g. Counter-Strike 2 on Android) does not exhaust scudo/kernel memory
+mappings. Preserves Patch 44's cache-hit zero-deserialize path and hashes
+the serialized blob directly without re-serializing.
+
+Based on:
+https://github.com/Droid-Deck/Drivers/blob/main/patches/tu/0002-tu-keep-retained-lto-nir-serialized.patch
+---
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index 90c3a75..2613ecc 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -1551,28 +1551,25 @@ tu_append_executable(struct tu_pipeline *pipeline,
+ }
+ 
+ static void
+-tu_hash_nir(const nir_shader *nir, unsigned char hash[BLAKE3_KEY_LEN])
++tu_hash_serialized_nir(const struct tu_serialized_nir *nir,
++                       unsigned char hash[BLAKE3_KEY_LEN])
+ {
+-   struct blob blob;
+-   blob_init(&blob);
+-   nir_serialize(&blob, nir, true);
+-   _mesa_blake3_compute(blob.data, blob.size, hash);
+-   blob_finish(&blob);
++   _mesa_blake3_compute(nir->data, nir->size, hash);
+ }
+ 
+ static void
+ tu_hash_stage(blake3_hasher *ctx,
+               VkPipelineCreateFlags2KHR pipeline_flags,
+               const VkPipelineShaderStageCreateInfo *stage,
+-              const nir_shader *nir,
++              const struct tu_serialized_nir *nir,
+               const unsigned char *nir_hash,
+               const struct tu_shader_key *key)
+ {
+    if (nir_hash) {
+       _mesa_blake3_update(ctx, nir_hash, BLAKE3_KEY_LEN);
+-   } else if (nir) {
++   } else if (nir && nir->data) {
+       unsigned char h[BLAKE3_KEY_LEN];
+-      tu_hash_nir(nir, h);
++      tu_hash_serialized_nir(nir, h);
+       _mesa_blake3_update(ctx, h, sizeof(h));
+    } else {
+       unsigned char stage_hash[BLAKE3_KEY_LEN];
+@@ -1586,7 +1583,7 @@ static void
+ tu_hash_shaders(unsigned char *hash,
+                 VkPipelineCreateFlags2KHR pipeline_flags,
+                 const VkPipelineShaderStageCreateInfo **stages,
+-                const nir_shader *const *nir,
++                const struct tu_serialized_nir *const *nir,
+                 const unsigned char *const *nir_hashes,
+                 const struct tu_pipeline_layout *layout,
+                 const struct tu_shader_key *keys,
+@@ -1730,7 +1727,7 @@ tu_nir_shaders_destroy(struct vk_device *device,
+       container_of(object, struct tu_nir_shaders, base);
+ 
+    for (unsigned i = 0; i < ARRAY_SIZE(shaders->nir); i++)
+-      ralloc_free(shaders->nir[i]);
++      free(shaders->nir[i].data);
+ 
+    vk_pipeline_cache_object_finish(&shaders->base);
+    vk_free(&device->alloc, shaders);
+@@ -1768,9 +1765,10 @@ tu_nir_shaders_serialize(struct vk_pipeline_cache_object *object,
+       container_of(object, struct tu_nir_shaders, base);
+ 
+    for (unsigned i = 0; i < ARRAY_SIZE(shaders->nir); i++) {
+-      if (shaders->nir[i]) {
++      if (shaders->nir[i].data) {
+          blob_write_uint8(blob, 1);
+-         nir_serialize(blob, shaders->nir[i], true);
++         blob_write_uint64(blob, shaders->nir[i].size);
++         blob_write_bytes(blob, shaders->nir[i].data, shaders->nir[i].size);
+       } else {
+          blob_write_uint8(blob, 0);
+       }
+@@ -1795,14 +1793,44 @@ tu_nir_shaders_deserialize(struct vk_pipeline_cache *cache,
+ 
+    for (unsigned i = 0; i < ARRAY_SIZE(shaders->nir); i++) {
+       if (blob_read_uint8(blob)) {
+-         shaders->nir[i] =
+-            nir_deserialize(NULL, ir3_get_compiler_options(dev->compiler), blob);
++         size_t size = blob_read_uint64(blob);
++         const void *data = blob_read_bytes(blob, size);
++         if (blob->overrun || !(shaders->nir[i].data = malloc(size))) {
++            tu_nir_shaders_destroy(&dev->vk, &shaders->base);
++            return NULL;
++         }
++         memcpy(shaders->nir[i].data, data, size);
++         shaders->nir[i].size = size;
+       }
+    }
+ 
+    return &shaders->base;
+ }
+ 
++static bool
++tu_serialize_nir(nir_shader *nir, struct tu_serialized_nir *out)
++{
++   struct blob blob;
++   blob_init(&blob);
++   nir_serialize(&blob, nir, true);
++   if (blob.out_of_memory) {
++      blob_finish(&blob);
++      return false;
++   }
++   blob_finish_get_buffer(&blob, &out->data, &out->size);
++   return true;
++}
++
++static nir_shader *
++tu_deserialize_nir(void *mem_ctx, struct tu_device *dev,
++                   const struct tu_serialized_nir *serialized)
++{
++   struct blob_reader reader;
++   blob_reader_init(&reader, serialized->data, serialized->size);
++   return nir_deserialize(mem_ctx, ir3_get_compiler_options(dev->compiler),
++                          &reader);
++}
++
+ static struct tu_nir_shaders *
+ tu_nir_cache_lookup(struct vk_pipeline_cache *cache,
+                     const void *key_data, size_t key_size,
+@@ -1888,7 +1916,7 @@ tu_get_library_stages(struct tu_pipeline_builder *builder,
+       const auto bits = i ? VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT :
+                             VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT;
+       const VkPipelineShaderStageCreateInfo *single[MESA_SHADER_STAGES] = {};
+-      const nir_shader *nir[MESA_SHADER_STAGES] = {};
++      const struct tu_serialized_nir *nir[MESA_SHADER_STAGES] = {};
+       single[stage] = stages[stage];
+       tu_hash_shaders(ids[i], builder->create_flags, single, nir, NULL,
+                       &builder->layout, keys, bits);
+@@ -2010,10 +2038,11 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
+ 
+    /* Forward declare everything due to the goto usage */
+    nir_shader *nir[ARRAY_SIZE(stage_infos)] = { NULL };
+-   const nir_shader *lib_nir[ARRAY_SIZE(stage_infos)] = { NULL };
++   const struct tu_serialized_nir *lib_nir[ARRAY_SIZE(stage_infos)] = { NULL };
+    const unsigned char *lib_nir_blake3[ARRAY_SIZE(stage_infos)] = { NULL };
+    struct tu_shader *shaders[ARRAY_SIZE(stage_infos)] = { NULL };
+    nir_shader *post_link_nir[ARRAY_SIZE(nir)] = { NULL };
++   struct tu_serialized_nir retained_nir[ARRAY_SIZE(nir)] = {};
+    const unsigned char *post_link_nir_blake3[ARRAY_SIZE(nir)] = { NULL };
+    char *nir_initial_disasm[ARRAY_SIZE(stage_infos)] = { NULL };
+    bool cache_hit = false;
+@@ -2116,9 +2145,9 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
+          struct tu_graphics_lib_pipeline *library = builder->libraries[i];
+ 
+          for (unsigned j = 0; j < ARRAY_SIZE(library->shaders); j++) {
+-            if (library->shaders[j].nir) {
++            if (library->shaders[j].nir.data) {
+                assert(!lib_nir[j]);
+-               lib_nir[j] = library->shaders[j].nir;
++               lib_nir[j] = &library->shaders[j].nir;
+                lib_nir_blake3[j] = library->shaders[j].has_nir_blake3 ?
+                   library->shaders[j].nir_blake3 : NULL;
+                keys[j] = library->shaders[j].key;
+@@ -2325,8 +2354,14 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
+       for (mesa_shader_stage stage = MESA_SHADER_VERTEX;
+            stage < ARRAY_SIZE(nir);
+            stage = static_cast<mesa_shader_stage>(stage + 1)) {
+-         if (lib_nir[stage])
+-            nir[stage] = nir_shader_clone(builder->mem_ctx, lib_nir[stage]);
++         if (lib_nir[stage]) {
++            nir[stage] = tu_deserialize_nir(builder->mem_ctx, builder->device,
++                                            lib_nir[stage]);
++            if (!nir[stage]) {
++               result = VK_ERROR_OUT_OF_HOST_MEMORY;
++               goto fail;
++            }
++         }
+       }
+ 
+       result = tu_compile_shaders(builder->device,
+@@ -2349,12 +2384,25 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
+       if (retain_nir) {
+          nir_shaders =
+             tu_nir_shaders_init(builder->device, &nir_blake3, sizeof(nir_blake3));
++         bool serialized = nir_shaders != NULL;
+          for (mesa_shader_stage stage = MESA_SHADER_VERTEX;
+               stage < ARRAY_SIZE(nir); stage = static_cast<mesa_shader_stage>(stage + 1)) {
+             if (!post_link_nir[stage])
+                continue;
+ 
+-            nir_shaders->nir[stage] = post_link_nir[stage];
++            if (serialized)
++               serialized = tu_serialize_nir(post_link_nir[stage],
++                                             &nir_shaders->nir[stage]);
++            ralloc_free(post_link_nir[stage]);
++            post_link_nir[stage] = NULL;
++         }
++
++         if (!serialized) {
++            if (nir_shaders)
++               vk_pipeline_cache_object_unref(&builder->device->vk,
++                                              &nir_shaders->base);
++            result = VK_ERROR_OUT_OF_HOST_MEMORY;
++            goto fail;
+          }
+ 
+          nir_shaders = tu_nir_cache_insert(builder->cache, nir_shaders);
+@@ -2414,8 +2462,8 @@ done:
+    if (nir_shaders) {
+       for (mesa_shader_stage stage = MESA_SHADER_VERTEX;
+            stage < ARRAY_SIZE(nir); stage = static_cast<mesa_shader_stage>(stage + 1)) {
+-         if (nir_shaders->nir[stage]) {
+-            post_link_nir[stage] = nir_shaders->nir[stage];
++         if (nir_shaders->nir[stage].data) {
++            retained_nir[stage] = nir_shaders->nir[stage];
+          }
+       }
+    }
+@@ -2429,8 +2477,8 @@ done:
+       for (mesa_shader_stage stage = MESA_SHADER_VERTEX;
+            stage < ARRAY_SIZE(library->shaders);
+            stage = static_cast<mesa_shader_stage>(stage + 1)) {
+-         if (!post_link_nir[stage] && library->shaders[stage].nir) {
+-            post_link_nir[stage] = library->shaders[stage].nir;
++         if (!retained_nir[stage].data && library->shaders[stage].nir.data) {
++            retained_nir[stage] = library->shaders[stage].nir;
+             post_link_nir_blake3[stage] = library->shaders[stage].has_nir_blake3 ?
+                library->shaders[stage].nir_blake3 : NULL;
+             keys[stage] = library->shaders[stage].key;
+@@ -2475,15 +2523,15 @@ done:
+       for (mesa_shader_stage stage = MESA_SHADER_VERTEX;
+            stage < ARRAY_SIZE(library->shaders);
+            stage = static_cast<mesa_shader_stage>(stage + 1)) {
+-         library->shaders[stage].nir = post_link_nir[stage];
++         library->shaders[stage].nir = retained_nir[stage];
+          library->shaders[stage].key = keys[stage];
+-         if (post_link_nir[stage]) {
++         if (retained_nir[stage].data) {
+             if (post_link_nir_blake3[stage]) {
+                memcpy(library->shaders[stage].nir_blake3,
+                       post_link_nir_blake3[stage], BLAKE3_KEY_LEN);
+             } else {
+-               tu_hash_nir(post_link_nir[stage],
+-                           library->shaders[stage].nir_blake3);
++               tu_hash_serialized_nir(&retained_nir[stage],
++                                      library->shaders[stage].nir_blake3);
+             }
+             library->shaders[stage].has_nir_blake3 = true;
+          }
+diff --git a/src/freedreno/vulkan/tu_pipeline.h b/src/freedreno/vulkan/tu_pipeline.h
+index dd2fa69..0592095 100644
+--- a/src/freedreno/vulkan/tu_pipeline.h
++++ b/src/freedreno/vulkan/tu_pipeline.h
+@@ -63,14 +63,24 @@ struct tu_disable_fs
+    bool valid;
+ };
+ 
++struct tu_serialized_nir
++{
++   void *data;
++   size_t size;
++};
++
+ struct tu_nir_shaders
+ {
+    struct vk_pipeline_cache_object base;
+ 
+    /* This is optional, and is only filled out when a library pipeline is
+     * compiled with RETAIN_LINK_TIME_OPTIMIZATION_INFO.
++    *
++    * Keep the NIR serialized as one blob per stage instead of live ralloc
++    * slabs so heavy GPL pre-warm (e.g. CS2 on Android) does not exhaust
++    * kernel memory mappings.
+     */
+-   nir_shader *nir[MESA_SHADER_STAGES];
++   struct tu_serialized_nir nir[MESA_SHADER_STAGES];
+ };
+ 
+ extern const struct vk_pipeline_cache_object_ops tu_nir_shaders_ops;
+@@ -265,7 +275,7 @@ struct tu_graphics_lib_pipeline {
+ 
+    struct tu_nir_shaders *nir_shaders;
+    struct {
+-      nir_shader *nir;
++      struct tu_serialized_nir nir;
+       struct tu_shader_key key;
+       unsigned char nir_blake3[BLAKE3_KEY_LEN];
+       bool has_nir_blake3;

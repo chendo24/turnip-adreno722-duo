@@ -1,0 +1,725 @@
+From: Brian Degenhardt <bmd@bmdhacks.com>, adapted for Turnip Duo
+Subject: tu/kgsl: offer a second graphics queue with its own KGSL context for ARMSX3/RPCS3
+
+Add tu_second_graphics_queue (enabled by driconf for ARMSX3 / RPCS3) so PS3
+emulators can record texture uploads on a second graphics queue without ending
+open render passes. Includes all required multi-queue safety invariants:
+- Per-queue autotuner completion fences & batch deques.
+- Per-queue dynamic rendering suspend/resume CB recycling fences.
+- Queue-family barrier preservation in nir_opt_acquire_release_barriers via
+  tu_shader_key::multi_queue.
+- Carry waits from commandless submits to the next command submit on multi-queue
+  devices while preserving Patch 31's 0/1-wait fastpath when carried_wait is NULL.
+- Disable concurrent binning across two graphics contexts.
+- Force equal KGSL ringbuffer priority (RB2 / prio 8) on multi-queue graphics
+  contexts so Patch 33 cannot allow one context to preempt the other's shared
+  scratch BOs.
+
+Based on bmdhacks/armsx2-turnip commits:
+ea5bfef38a, 874602592e, 7d816ed44b, ee76bcbbbc, 1225d12d98, 725bc93a36, 496ca76db8
+---
+diff --git a/src/freedreno/vulkan/00-turnip-defaults.conf b/src/freedreno/vulkan/00-turnip-defaults.conf
+index ff695ba..36dd756 100644
+--- a/src/freedreno/vulkan/00-turnip-defaults.conf
++++ b/src/freedreno/vulkan/00-turnip-defaults.conf
+@@ -79,6 +79,11 @@
+                  hits KGSL GMU IFPC wakeups; threaded submit hides the stall. -->
+             <option name="tu_threaded_submit" value="true" />
+         </engine>
++        <engine engine_name_match="^(ARMSX3|RPCS3)$">
++            <!-- ARMSX3/RPCS3 records async texture uploads on a second
++                 graphics queue without ending the open render pass. -->
++            <option name="tu_second_graphics_queue" value="true" />
++        </engine>
+         <engine engine_name_match="Kex Engine">
+             <!-- https://gitlab.freedesktop.org/mesa/mesa/-/issues/5437 -->
+             <!-- Older Kex Engine based games that use Vulkan like "Forsaken Remastered",
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index 31b2ca1..bcd93fa 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -340,7 +340,7 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
+ 
+ /** Global Fence and Internal CS Management **/
+ 
+-tu_autotune::submission_entry::submission_entry(tu_device *device): fence(0)
++tu_autotune::submission_entry::submission_entry(tu_device *device, uint32_t queue_idx): queue_idx(queue_idx), fence(0)
+ {
+    tu_cs_init_ib1(&fence_cs, device, TU_CS_MODE_GROW, 5, "autotune fence cs");
+ }
+@@ -354,14 +354,14 @@ tu_autotune::submission_entry::~submission_entry()
+ bool
+ tu_autotune::submission_entry::is_active() const
+ {
+-   return fence_cs.device->global_bo_map->autotune_fence < fence;
++   return fence_cs.device->global_bo_map->autotune_fence[queue_idx] < fence;
+ }
+ 
+ template <chip CHIP>
+ static void
+-write_fence_cs(struct tu_device *dev, struct tu_cs *cs, uint32_t fence)
++write_fence_cs(struct tu_device *dev, struct tu_cs *cs, uint32_t queue_idx, uint32_t fence)
+ {
+-   uint64_t dst_iova = dev->global_bo->iova + gb_offset(autotune_fence);
++   uint64_t dst_iova = dev->global_bo->iova + gb_offset(autotune_fence) + queue_idx * sizeof(uint32_t);
+    if (CHIP >= A7XX) {
+       tu_cs_emit_pkt7(cs, CP_EVENT_WRITE7, 4);
+       tu_cs_emit(cs, CP_EVENT_WRITE7_0(.event = CACHE_FLUSH_TS, .write_src = EV_WRITE_USER_32B, .write_dst = EV_DST_RAM,
+@@ -387,7 +387,7 @@ tu_autotune::submission_entry::try_get_cs(uint32_t new_fence)
+    struct tu_device *device = fence_cs.device;
+    tu_cs_reset(&fence_cs);
+    tu_cs_begin(&fence_cs);
+-   TU_CALLX(device, write_fence_cs)(device, &fence_cs, new_fence);
++   TU_CALLX(device, write_fence_cs)(device, &fence_cs, queue_idx, new_fence);
+    tu_cs_end(&fence_cs);
+    assert(fence_cs.entry_count == 1); /* We expect the initial allocation to be large enough. */
+    fence = new_fence;
+@@ -396,8 +396,9 @@ tu_autotune::submission_entry::try_get_cs(uint32_t new_fence)
+ }
+ 
+ struct tu_cs *
+-tu_autotune::get_cs_for_fence(uint32_t fence)
++tu_autotune::get_cs_for_fence(uint32_t queue_idx, uint32_t fence)
+ {
++   std::deque<submission_entry> &submission_entries = queue_states[queue_idx].submission_entries;
+    for (submission_entry &entry : submission_entries) {
+       struct tu_cs *cs = entry.try_get_cs(fence);
+       if (cs)
+@@ -405,7 +406,7 @@ tu_autotune::get_cs_for_fence(uint32_t fence)
+    }
+ 
+    /* If we reach here, we have to allocate a new entry. */
+-   submission_entry &entry = submission_entries.emplace_back(device);
++   submission_entry &entry = submission_entries.emplace_back(device, queue_idx);
+    struct tu_cs *cs = entry.try_get_cs(fence);
+    assert(cs); /* We just allocated it, so it should be available. */
+    return cs;
+@@ -1964,10 +1965,18 @@ tu_autotune::get_rp_latency_info(uint64_t rp_hash, bool unmark_sensitive)
+ void
+ tu_autotune::process_entries()
+ {
++   for (uint32_t i = 0; i < queue_states.size(); i++)
++      process_queue_entries(i);
++}
++
++void
++tu_autotune::process_queue_entries(uint32_t queue_idx)
++{
++   auto &active_batches = queue_states[queue_idx].active_batches;
+    if (likely(active_batches.empty()))
+       return;
+ 
+-   uint32_t current_fence = device->global_bo_map->autotune_fence;
++   uint32_t current_fence = device->global_bo_map->autotune_fence[queue_idx];
+ 
+    while (!active_batches.empty()) {
+       auto &batch = active_batches.front();
+@@ -2049,8 +2058,9 @@ tu_autotune::process_batch_preempt_data(rp_entry_batch &batch)
+ }
+ 
+ struct tu_cs *
+-tu_autotune::on_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_count)
++tu_autotune::on_submit(uint32_t queue_idx, struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_count)
+ {
++   assert(queue_idx < queue_states.size());
+ 
+    /* This call occurs regularly and we are single-threaded here, so we use this opportunity to process any available
+     * entries. It's also important that any entries are processed here because we always want to ensure that we've
+@@ -2079,7 +2089,8 @@ tu_autotune::on_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_c
+ 
+    /* Generate a new fence and the CS for it. */
+    const uint32_t new_fence = next_fence++;
+-   auto fence_cs = get_cs_for_fence(new_fence);
++   auto fence_cs = get_cs_for_fence(queue_idx, new_fence);
++   auto &active_batches = queue_states[queue_idx].active_batches;
+    for (uint32_t i = 0; i < cmd_buffer_count; i++) {
+       /* Transfer the entries from the command buffers to the active queue. */
+       struct tu_cmd_buffer *cmdbuf = cmd_buffers[i];
+@@ -2147,8 +2158,10 @@ tu_autotune::tu_autotune(struct tu_device *device, VkResult &result)
+ tu_autotune::~tu_autotune()
+ {
+    if (TU_AUTOTUNE_FLUSH_AT_FINISH) {
+-      while (!active_batches.empty())
+-         process_entries();
++      for (uint32_t i = 0; i < queue_states.size(); i++) {
++         while (!queue_states[i].active_batches.empty())
++            process_queue_entries(i);
++      }
+       at_log_base("finished processing all entries");
+    }
+ 
+@@ -2158,7 +2171,8 @@ tu_autotune::~tu_autotune()
+          kv.second.bandwidth.log_stats(kv.second.hash);
+    }
+ 
+-   active_batches.clear();
++   for (queue_state &state : queue_states)
++      state.active_batches.clear();
+    tu_bo_suballocator_finish(&suballoc);
+ 
+    fd_perfcntr_release(device->perfcntrs, preemption_latency_counter);
+diff --git a/src/freedreno/vulkan/tu_autotune.h b/src/freedreno/vulkan/tu_autotune.h
+index 34c6af1..0f55367 100644
+--- a/src/freedreno/vulkan/tu_autotune.h
++++ b/src/freedreno/vulkan/tu_autotune.h
+@@ -6,6 +6,7 @@
+ #ifndef TU_AUTOTUNE_H
+ #define TU_AUTOTUNE_H
+ 
++#include <array>
+ #include <atomic>
+ #include <deque>
+ #include <memory>
+@@ -70,11 +71,12 @@ struct tu_autotune {
+     */
+    struct submission_entry {
+     private:
++      uint32_t queue_idx;
+       uint32_t fence;
+       struct tu_cs fence_cs;
+ 
+     public:
+-      explicit submission_entry(tu_device *device);
++      submission_entry(tu_device *device, uint32_t queue_idx);
+ 
+       ~submission_entry();
+ 
+@@ -93,13 +95,8 @@ struct tu_autotune {
+       struct tu_cs *try_get_cs(uint32_t new_fence);
+    };
+ 
+-   /* Unified pool for submission CSes.
+-    * Note: This is a deque rather than a vector due to the lack of move semantics in the submission_entry.
+-    */
+-   std::deque<submission_entry> submission_entries;
+-
+-   /* Returns a CS which will write out the specified fence value to the global BO's autotune fence. */
+-   struct tu_cs *get_cs_for_fence(uint32_t fence);
++   /* Returns a CS which will write out the specified fence value to the queue's autotune fence in the global BO. */
++   struct tu_cs *get_cs_for_fence(uint32_t queue_idx, uint32_t fence);
+ 
+    /** RP Entry Management **/
+ 
+@@ -170,17 +167,14 @@ struct tu_autotune {
+ 
+    std::shared_ptr<rp_entry_batch> create_batch() const;
+ 
+-   /* A deque of entry batches that are strongly ordered by the fence value that was written by the GPU, for efficient
+-    * iteration and to ensure that we process the entries in the same order they were submitted.
+-    */
+-   std::deque<std::shared_ptr<rp_entry_batch>> active_batches;
++   struct queue_state {
++      std::deque<submission_entry> submission_entries;
++      std::deque<std::shared_ptr<rp_entry_batch>> active_batches;
++   };
++   std::array<queue_state, TU_MAX_GFX_QUEUES> queue_states;
+ 
+-   /* Handles processing of entry batches that are pending to be processed.
+-    *
+-    * Note: This must be called regularly to process the entries that have been written by the GPU. We currently do this
+-    *       in the on_submit() method, which is called on every submit of a command buffer.
+-    */
+    void process_entries();
++   void process_queue_entries(uint32_t queue_idx);
+ 
+    void process_batch_preempt_data(rp_entry_batch &batch);
+ 
+@@ -377,7 +371,7 @@ struct tu_autotune {
+     * Note: This must be called from a single-threaded context. There should never be multiple threads calling this
+     *       function at the same time.
+     */
+-   struct tu_cs *on_submit(struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_count);
++   struct tu_cs *on_submit(uint32_t queue_idx, struct tu_cmd_buffer **cmd_buffers, uint32_t cmd_buffer_count);
+ 
+    /** Preemption Latency Tracking API **/
+ 
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index c17d781..8994b5f 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -3376,6 +3376,9 @@ tu7_emit_concurrent_binning_start(struct tu_cmd_buffer *cmd,
+           cmd->state.lrz.image_view &&
+           !fdl6_lrz_fc_fully_covered(&cmd->state.lrz.image_view->image->lrz_layout),
+           cmd, "partial LRZ fast clear") ||
++       /* Visibility streams are shared by all contexts of a device. */
++       tu7_cb_disable_reason(tu_device_has_multi_context(cmd->device), cmd,
++                             "two graphics contexts") ||
+        tu7_cb_disable_reason(!cmd->device->instance->drirc.perf.allow_concurrent_binning, cmd,
+                              "globally disabled")) {
+      tu_cs_emit_pkt7(cs, CP_THREAD_CONTROL, 1);
+diff --git a/src/freedreno/vulkan/tu_common.h b/src/freedreno/vulkan/tu_common.h
+index 16a58e3..6858987 100644
+--- a/src/freedreno/vulkan/tu_common.h
++++ b/src/freedreno/vulkan/tu_common.h
+@@ -76,6 +76,9 @@
+ #include "ir3/ir3_shader.h"
+ #include "tu_entrypoints.h"
+ 
++/* Queues in the graphics family */
++#define TU_MAX_GFX_QUEUES 2
++
+ #define MAX_VBS 32
+ #define MAX_VERTEX_ATTRIBS 32
+ #define MAX_RTS 8
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 1e6ec7b..decd68f 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -1943,6 +1943,11 @@ tu_physical_device_init(struct tu_physical_device *device,
+       }
+    }
+ 
++   device->gfx_queue_count = 1;
++   if (is_kgsl(instance) && instance->drirc.misc.second_graphics_queue &&
++       device->emulate_second_queue < 0)
++      device->gfx_queue_count = TU_MAX_GFX_QUEUES;
++
+ #ifdef TU_USE_WSI_PLATFORM
+    result = tu_wsi_init(device);
+    if (result != VK_SUCCESS) {
+@@ -2157,6 +2162,9 @@ tu_GetPhysicalDeviceQueueFamilyProperties2(
+       vk_outarray_append_typed(VkQueueFamilyProperties2, &out, p) {
+          p->queueFamilyProperties = *family->properties;
+ 
++         if (family->type == TU_QUEUE_GFX)
++            p->queueFamilyProperties.queueCount = pdevice->gfx_queue_count;
++
+          if (pdevice->emulate_second_queue == static_cast<int>(i))
+             p->queueFamilyProperties.queueCount = 2;
+ 
+@@ -3090,6 +3098,15 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+           VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_KHR);
+       uint32_t qfi = queue_create->queueFamilyIndex;
+       enum tu_queue_type type = physical_device->queue_families[qfi].type;
++
++      /* tu6_global and the autotuner have room for TU_MAX_GFX_QUEUES. */
++      if (type == TU_QUEUE_GFX && queue_create->queueCount > TU_MAX_GFX_QUEUES) {
++         result = vk_startup_errorf(physical_device->instance,
++                                    VK_ERROR_INITIALIZATION_FAILED,
++                                    "%u graphics queues requested",
++                                    queue_create->queueCount);
++         goto fail_queues;
++      }
+       device->queues[qfi] = static_cast<struct tu_queue *>(vk_alloc(
+          &device->vk.alloc,
+          queue_create->queueCount * sizeof(struct tu_queue), 8,
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index d337ece..dbd37bd 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -179,6 +179,9 @@ struct tu_physical_device
+    /** Queue family index with an emulated second queue, or -1 if none */
+    int emulate_second_queue;
+ 
++   /** Queues with a kernel context of their own in the graphics family */
++   uint32_t gfx_queue_count;
++
+    struct fd_dev_id dev_id;
+    struct fd_dev_info dev_info;
+    const struct fd_dev_info *info;
+@@ -255,10 +258,12 @@ struct tu6_global
+     * which submissions have been processed by the GPU before
+     * processing the autotune packet on the CPU.
+     */
+-   volatile uint32_t autotune_fence;
++   volatile uint32_t autotune_fence[TU_MAX_GFX_QUEUES];
+ 
+-   /* For recycling command buffers for dynamic suspend/resume comamnds */
+-   volatile uint32_t dynamic_rendering_fence;
++   /* For recycling command buffers for dynamic suspend/resume comamnds, one
++    * for each queue.
++    */
++   volatile uint32_t dynamic_rendering_fence[TU_MAX_GFX_QUEUES];
+ 
+    volatile uint32_t dbg_one;
+    volatile uint32_t dbg_gmem_total_loads;
+@@ -561,6 +566,23 @@ struct tu_device
+ };
+ VK_DEFINE_HANDLE_CASTS(tu_device, vk.base, VkDevice, VK_OBJECT_TYPE_DEVICE)
+ 
++/* Whether the application created more than one queue in the graphics
++ * family, emulated queues included.
++ */
++static inline bool
++tu_device_has_multi_queue(const struct tu_device *dev)
++{
++   return dev->queue_count[TU_QUEUE_GFX] > 1;
++}
++
++/* Whether more than one kernel context submits to the graphics family. */
++static inline bool
++tu_device_has_multi_context(const struct tu_device *dev)
++{
++   return tu_device_has_multi_queue(dev) &&
++          dev->physical_device->emulate_second_queue < 0;
++}
++
+ static inline bool
+ tu_device_has_sparse_aliasing(const struct tu_device *device)
+ {
+diff --git a/src/freedreno/vulkan/tu_drirc_gen.py b/src/freedreno/vulkan/tu_drirc_gen.py
+index 8677d0f..1ce9671 100644
+--- a/src/freedreno/vulkan/tu_drirc_gen.py
++++ b/src/freedreno/vulkan/tu_drirc_gen.py
+@@ -117,6 +117,9 @@ def declare_options():
+         B("tu_threaded_submit", False,
+           "Submit KGSL GPU commands from the runtime queue thread to hide GMU IFPC wakeups",
+           c_name="threaded_submit"),
++        B("tu_second_graphics_queue", False,
++          "Offer a second graphics queue with a kernel context of its own. Only on KGSL, and not together with tu_emulate_second_queue",
++          c_name="second_graphics_queue"),
+ 
+         I("tu_override_graphics_shader_version", 0, 0, 255,
+           "Override graphics shader version to force recompilation when TU_BUILD_ID_OVERRIDE is enabled.",
+diff --git a/src/freedreno/vulkan/tu_dynamic_rendering.cc b/src/freedreno/vulkan/tu_dynamic_rendering.cc
+index 7101bbd..b364d02 100644
+--- a/src/freedreno/vulkan/tu_dynamic_rendering.cc
++++ b/src/freedreno/vulkan/tu_dynamic_rendering.cc
+@@ -25,17 +25,20 @@
+ 
+ struct dynamic_rendering_entry {
+    struct tu_cmd_buffer *cmd_buffer;
++   uint32_t queue_idx; /* The queue cmd_buffer was submitted to */
+    uint32_t fence; /* The fence value when cmd_buffer becomes available */
+ };
+ 
+ static VkResult
+-get_cmd_buffer(struct tu_device *dev, struct tu_cmd_buffer **cmd_buffer_out)
++get_cmd_buffer(struct tu_device *dev, uint32_t queue_idx,
++               struct tu_cmd_buffer **cmd_buffer_out)
+ {
+    struct tu6_global *global = dev->global_bo_map;
+ 
+-   /* Note: because QueueSubmit is serialized, we don't need any locks here.
+-    */
+-   uint32_t fence = global->dynamic_rendering_fence;
++   /* Submissions finish in order within a queue, but not between queues. */
++   uint32_t fences[TU_MAX_GFX_QUEUES];
++   for (unsigned i = 0; i < TU_MAX_GFX_QUEUES; i++)
++      fences[i] = global->dynamic_rendering_fence[i];
+ 
+    /* Go through the entries and return the finished ones to the pool,
+     * shrinking the array of pending entries.
+@@ -46,7 +49,7 @@ get_cmd_buffer(struct tu_device *dev, struct tu_cmd_buffer **cmd_buffer_out)
+    uint32_t entries = 0;
+    util_dynarray_foreach(&dev->dynamic_rendering_pending,
+                          struct dynamic_rendering_entry, entry) {
+-      if (entry->fence <= fence) {
++      if (entry->fence <= fences[entry->queue_idx]) {
+          VkCommandBuffer vk_buf = tu_cmd_buffer_to_handle(entry->cmd_buffer);
+          vk_common_FreeCommandBuffers(tu_device_to_handle(dev),
+                                       dev->dynamic_rendering_pool, 1, &vk_buf);
+@@ -77,6 +80,7 @@ get_cmd_buffer(struct tu_device *dev, struct tu_cmd_buffer **cmd_buffer_out)
+ 
+    struct dynamic_rendering_entry entry = {
+       .cmd_buffer = cmd_buffer,
++      .queue_idx = queue_idx,
+       .fence = ++dev->dynamic_rendering_fence,
+    };
+ 
+@@ -115,9 +119,11 @@ tu_destroy_dynamic_rendering(struct tu_device *dev)
+ 
+ VkResult
+ tu_insert_dynamic_cmdbufs(struct tu_device *dev,
++                          uint32_t queue_idx,
+                           struct tu_cmd_buffer ***cmds_ptr,
+                           uint32_t *size)
+ {
++   assert(queue_idx < TU_MAX_GFX_QUEUES);
+    struct tu_cmd_buffer **old_cmds = *cmds_ptr;
+ 
+    bool has_dynamic = false;
+@@ -152,7 +158,8 @@ tu_insert_dynamic_cmdbufs(struct tu_device *dev,
+ 
+          tu_cs_emit_pkt7(&cmd_buffer->cs, CP_MEM_WRITE, 3);
+          tu_cs_emit_qw(&cmd_buffer->cs,
+-                       global_iova(cmd_buffer, dynamic_rendering_fence));
++                       global_iova_arr(cmd_buffer, dynamic_rendering_fence,
++                                       queue_idx));
+          tu_cs_emit(&cmd_buffer->cs, dev->dynamic_rendering_fence);
+ 
+          TU_CALLX(dev, tu_EndCommandBuffer)(tu_cmd_buffer_to_handle(cmd_buffer));
+@@ -170,7 +177,7 @@ tu_insert_dynamic_cmdbufs(struct tu_device *dev,
+       case SR_IN_CHAIN:
+       case SR_IN_CHAIN_AFTER_PRE_CHAIN: {
+          assert(!cmd_buffer);
+-         VkResult result = get_cmd_buffer(dev, &cmd_buffer);
++         VkResult result = get_cmd_buffer(dev, queue_idx, &cmd_buffer);
+          if (result != VK_SUCCESS)
+             return result;
+ 
+diff --git a/src/freedreno/vulkan/tu_dynamic_rendering.h b/src/freedreno/vulkan/tu_dynamic_rendering.h
+index 504a726..3083a09 100644
+--- a/src/freedreno/vulkan/tu_dynamic_rendering.h
++++ b/src/freedreno/vulkan/tu_dynamic_rendering.h
+@@ -22,6 +22,7 @@ VkResult tu_init_dynamic_rendering(struct tu_device *dev);
+ void tu_destroy_dynamic_rendering(struct tu_device *dev);
+ 
+ VkResult tu_insert_dynamic_cmdbufs(struct tu_device *dev,
++                                   uint32_t queue_idx,
+                                    struct tu_cmd_buffer ***cmds_ptr,
+                                    uint32_t *size);
+ 
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index 2375273..e7e4152 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -73,7 +73,13 @@ kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
+     * (prio 8) so they never land on SurfaceFlinger's RB0.
+     */
+    uint32_t kgsl_prio;
+-   if (prio_opt >= 0 && prio_opt <= 15) {
++   if (dev->physical_device->gfx_queue_count > 1 && queue->type == TU_QUEUE_GFX) {
++      /* Two graphics contexts share device scratch BOs (tu6_global,
++       * visibility streams, tessellation/private memory) and MUST share
++       * one KGSL ringbuffer (RB2) so neither can preempt the other.
++       */
++      kgsl_prio = 8u;
++   } else if (prio_opt >= 0 && prio_opt <= 15) {
+       kgsl_prio = (uint32_t)prio_opt;
+    } else if (queue->type == TU_QUEUE_SPARSE) {
+       kgsl_prio = 8u;
+@@ -166,9 +172,13 @@ kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
+    return 0;
+ }
+ 
++static void kgsl_queue_drop_carried_wait(struct tu_queue *queue);
++
+ static void
+ kgsl_submitqueue_close(struct tu_device *dev, struct tu_queue *queue)
+ {
++   kgsl_queue_drop_carried_wait(queue);
++
+    struct kgsl_device_constraint con = {
+       .type = KGSL_CONSTRAINT_L3_NONE,
+       .context_id = queue->msm_queue_id,
+@@ -2189,6 +2199,59 @@ kgsl_bind_finalize(struct tu_kgsl_queue_submit *submit)
+    }
+ }
+ 
++static void
++kgsl_queue_drop_carried_wait(struct tu_queue *queue)
++{
++   if (!queue->carried_wait)
++      return;
++
++   kgsl_syncobj_destroy(queue->carried_wait);
++   vk_free(&queue->device->vk.alloc, queue->carried_wait);
++   queue->carried_wait = NULL;
++}
++
++static VkResult
++kgsl_queue_carry_waits(struct tu_queue *queue,
++                       const struct kgsl_syncobj **waits, uint32_t wait_count)
++{
++   struct tu_device *device = queue->device;
++   const struct kgsl_syncobj *carry[wait_count + 1];
++   uint32_t count = 0;
++
++   for (uint32_t i = 0; i < wait_count; i++) {
++      if (waits[i]->state == KGSL_SYNCOBJ_STATE_SIGNALED ||
++          (waits[i]->state == KGSL_SYNCOBJ_STATE_TS &&
++           waits[i]->queue == queue))
++         continue;
++      carry[count++] = waits[i];
++   }
++
++   if (count == 0)
++      return VK_SUCCESS;
++
++   if (queue->carried_wait)
++      carry[count++] = queue->carried_wait;
++
++   struct kgsl_syncobj merged;
++   VkResult result = kgsl_syncobj_merge(device, carry, count, &merged);
++   if (result != VK_SUCCESS)
++      return result;
++
++   struct kgsl_syncobj *carried_wait = static_cast<struct kgsl_syncobj *>(
++      vk_alloc(&device->vk.alloc, sizeof(merged), 8,
++               VK_SYSTEM_ALLOCATION_SCOPE_DEVICE));
++   if (!carried_wait) {
++      kgsl_syncobj_destroy(&merged);
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++
++   *carried_wait = merged;
++   kgsl_queue_drop_carried_wait(queue);
++   queue->carried_wait = carried_wait;
++
++   return VK_SUCCESS;
++}
++
+ static VkResult
+ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
+                   struct vk_sync_wait *waits, uint32_t wait_count,
+@@ -2209,7 +2272,7 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
+        * though it will return an incremented fence timestamp (which will
+        * never be signaled).
+        */
+-      const struct kgsl_syncobj *wait_semaphores[wait_count + 1];
++      const struct kgsl_syncobj *wait_semaphores[wait_count + 2];
+       for (uint32_t i = 0; i < wait_count; i++) {
+          wait_semaphores[i] = &container_of(waits[i].sync,
+                                             struct vk_kgsl_syncobj, vk)
+@@ -2228,10 +2291,13 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
+             .state = KGSL_SYNCOBJ_STATE_SIGNALED,
+          };
+ 
+-      wait_semaphores[wait_count] = &last_submit_sync;
++      uint32_t merge_count = wait_count;
++      wait_semaphores[merge_count++] = &last_submit_sync;
++      if (queue->carried_wait)
++         wait_semaphores[merge_count++] = queue->carried_wait;
+ 
+       struct kgsl_syncobj wait_sync;
+-      VkResult result = kgsl_syncobj_merge(queue->device, wait_semaphores, wait_count + 1, &wait_sync);
++      VkResult result = kgsl_syncobj_merge(queue->device, wait_semaphores, merge_count, &wait_sync);
+       if (result != VK_SUCCESS)
+          return result;
+       assert(wait_sync.state !=
+@@ -2256,6 +2322,9 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
+       }
+       submit->signal_payload = wait_sync;
+ 
++      if (tu_device_has_multi_queue(queue->device))
++         return kgsl_queue_carry_waits(queue, wait_semaphores, wait_count);
++
+       return VK_SUCCESS;
+    }
+ 
+@@ -2267,20 +2336,23 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
+ 
+    struct kgsl_syncobj wait_sync;
+    bool owns_wait_sync = false;
+-   if (wait_count == 0) {
++   if (wait_count == 0 && !queue->carried_wait) {
+       kgsl_syncobj_init(&wait_sync, true);
+-   } else if (wait_count == 1) {
++   } else if (wait_count == 1 && !queue->carried_wait) {
+       /* Fast path: borrow the single wait syncobj directly for the duration of
+        * this submit instead of dup()+close() on its sync_file FD.
+        */
+       wait_sync = container_of(waits[0].sync, struct vk_kgsl_syncobj, vk)->syncobj;
+    } else {
+-      const struct kgsl_syncobj *wait_semaphores[wait_count];
++      const struct kgsl_syncobj *wait_semaphores[wait_count + 1];
++      uint32_t total_waits = wait_count;
+       for (uint32_t i = 0; i < wait_count; i++) {
+          wait_semaphores[i] = &container_of(waits[i].sync, struct vk_kgsl_syncobj, vk)->syncobj;
+       }
++      if (queue->carried_wait)
++         wait_semaphores[total_waits++] = queue->carried_wait;
+ 
+-      result = kgsl_syncobj_merge(queue->device, wait_semaphores, wait_count, &wait_sync);
++      result = kgsl_syncobj_merge(queue->device, wait_semaphores, total_waits, &wait_sync);
+       if (result != VK_SUCCESS)
+          return result;
+       owns_wait_sync = true;
+@@ -2493,6 +2565,8 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
+ 
+    p_atomic_set(&queue->fence, timestamp);
+ 
++   kgsl_queue_drop_carried_wait(queue);
++
+    submit->signal_payload = (struct kgsl_syncobj) {
+       .state = KGSL_SYNCOBJ_STATE_TS,
+       .queue = queue,
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index 44846a9..90c3a75 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -2023,6 +2023,7 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
+         stage < ARRAY_SIZE(keys); stage = static_cast<mesa_shader_stage>(stage + 1)) {
+       keys[stage].version =
+          builder->device->instance->drirc.misc.override_graphics_shader_version;
++      keys[stage].multi_queue = tu_device_has_multi_queue(builder->device);
+ 
+       const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo *subgroup_info = NULL;
+       if (stage_infos[stage])
+@@ -5393,6 +5394,7 @@ tu_compute_pipeline_create(VkDevice device,
+ 
+    struct tu_shader_key key = { };
+    key.version = dev->instance->drirc.misc.override_compute_shader_version;
++   key.multi_queue = tu_device_has_multi_queue(dev);
+    bool allow_varying_subgroup_size =
+       (stage_info->flags &
+        VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT_EXT);
+diff --git a/src/freedreno/vulkan/tu_queue.cc b/src/freedreno/vulkan/tu_queue.cc
+index aec9a43..be225b9 100644
+--- a/src/freedreno/vulkan/tu_queue.cc
++++ b/src/freedreno/vulkan/tu_queue.cc
+@@ -474,7 +474,8 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+    uint32_t cmdbuf_count = vk_submit->command_buffer_count;
+ 
+    VkResult result =
+-      tu_insert_dynamic_cmdbufs(device, &cmd_buffers, &cmdbuf_count);
++      tu_insert_dynamic_cmdbufs(device, queue->vk.index_in_family,
++                                &cmd_buffers, &cmdbuf_count);
+    if (result != VK_SUCCESS) {
+       queue_submit_unlock(queue, result);
+       return result;
+@@ -547,7 +548,8 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+       }
+    }
+ 
+-   autotune_cs = device->autotune->on_submit(cmd_buffers, cmdbuf_count);
++   autotune_cs = device->autotune->on_submit(queue->vk.index_in_family,
++                                             cmd_buffers, cmdbuf_count);
+    if (autotune_cs) {
+       submit_add_entries(device, submit, &dump_cmds, autotune_cs->entries,
+                          autotune_cs->entry_count);
+diff --git a/src/freedreno/vulkan/tu_queue.h b/src/freedreno/vulkan/tu_queue.h
+index 48f2ea9..b0dde4d 100644
+--- a/src/freedreno/vulkan/tu_queue.h
++++ b/src/freedreno/vulkan/tu_queue.h
+@@ -18,6 +18,8 @@ enum tu_queue_type
+    TU_QUEUE_SPARSE,
+ };
+ 
++struct kgsl_syncobj;
++
+ struct tu_queue
+ {
+    struct vk_queue vk;
+@@ -36,6 +38,9 @@ struct tu_queue
+    unsigned render_pass_idx;
+ 
+    int fence;           /* timestamp/fence of the last queue submission */
++
++   /* KGSL: waits carried from empty submits to the next command submit. */
++   struct kgsl_syncobj *carried_wait;
+ };
+ VK_DEFINE_HANDLE_CASTS(tu_queue, vk.base, VkQueue, VK_OBJECT_TYPE_QUEUE)
+ 
+diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
+index ee02b92..bebe11b 100644
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -4046,7 +4046,11 @@ tu_lower_nir(struct tu_device *dev,
+     * dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_atomic.atomicwrite.device.payload_local.image.guard_local.buffer.vert
+     */
+ 
+-   NIR_PASS(_, nir, nir_opt_acquire_release_barriers, SCOPE_QUEUE_FAMILY);
++   /* A barrier at queue-family scope also orders against the other queues of
++    * the family.
++    */
++   NIR_PASS(_, nir, nir_opt_acquire_release_barriers,
++            key->multi_queue ? SCOPE_WORKGROUP : SCOPE_QUEUE_FAMILY);
+ 
+    /* This needs to happen before multiview lowering which rewrites store
+     * instructions of the position variable, so that we can just rewrite one
+diff --git a/src/freedreno/vulkan/tu_shader.h b/src/freedreno/vulkan/tu_shader.h
+index 73ee004..bdd56bc 100644
+--- a/src/freedreno/vulkan/tu_shader.h
++++ b/src/freedreno/vulkan/tu_shader.h
+@@ -152,7 +152,8 @@ struct tu_shader_key {
+    bool emulate_alpha_to_coverage : 1;
+    bool allow_far_plane_pos : 1;
+    bool feedback_alpha : 1;
+-   uint32_t padding : 20;
++   bool multi_queue : 1; /* tu_device_has_multi_queue() */
++   uint32_t padding : 19;
+ 
+    enum ir3_wavesize_option api_wavesize, real_wavesize;
+ 

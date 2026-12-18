@@ -1,0 +1,197 @@
+From: sergeymetallic & Danylo Piliaiev <dpiliaiev@igalia.com>
+Subject: tu: trim pipeline/shader suballocations, skip A6XX load_state CS, and widen streamout VPC
+
+1. Skip A6XX load_state CS reservations on A7XX+ and avoid allocating empty
+   compute pipeline CS BOs (Mesa MR !47379).
+2. Trim unused tail space from pipeline and shader suballocations via
+   tu_suballoc_bo_trim() (Mesa MR !47379).
+3. Reserve TU6_EMIT_VPC_MAX_DWORDS for multi-stream streamout binning VPC state
+   to prevent underallocations (Mesa MR !47572).
+---
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index 1770d52..d4b6de2 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -79,7 +79,9 @@ tu6_load_state_size(struct tu_pipeline *pipeline,
+          VkShaderStageFlags stages = pipeline->active_stages & binding->shader_stages;
+          unsigned stage_count = util_bitcount(stages);
+ 
+-         if (!binding->array_size)
++         if (!binding->array_size ||
++             (j == set_layout->binding_count - 1 &&
++              set_layout->has_variable_descriptors))
+             continue;
+ 
+          switch (binding->type) {
+@@ -1484,24 +1486,29 @@ tu_pipeline_allocate_cs(struct tu_device *dev,
+                         struct tu_pipeline_builder *builder,
+                         const struct ir3_shader_variant *compute)
+ {
+-   uint32_t size = 1024;
++   uint32_t size = 0;
+ 
+    /* graphics case: */
+    if (builder) {
++      size = 1024;
+       if (builder->state &
+           VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT) {
+          size += TU6_EMIT_VERTEX_INPUT_MAX_DWORDS;
+       }
+ 
+-      if (set_combined_state(builder, pipeline,
++      if (dev->physical_device->info->chip == A6XX &&
++          set_combined_state(builder, pipeline,
+                              VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT |
+                              VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT)) {
+          size += tu6_load_state_size(pipeline, layout);
+       }
+-   } else {
+-      size += tu6_load_state_size(pipeline, layout);
++   } else if (dev->physical_device->info->chip == A6XX) {
++      size = tu6_load_state_size(pipeline, layout);
+    }
+ 
++   if (size == 0)
++      return VK_SUCCESS;
++
+    /* Allocate the space for the pipeline out of the device's RO suballocator.
+     *
+     * Sub-allocating BOs saves memory and also kernel overhead in refcounting of
+@@ -1526,6 +1533,23 @@ tu_pipeline_allocate_cs(struct tu_device *dev,
+    return VK_SUCCESS;
+ }
+ 
++static void
++tu_pipeline_trim_cs(struct tu_device *dev, struct tu_pipeline *pipeline)
++{
++   if (unlikely(dev->vk.memory_trace_data.is_enabled) ||
++       pipeline->cs.status != VK_SUCCESS || !pipeline->bo.bo)
++      return;
++
++   uint32_t *start = static_cast<uint32_t *>(tu_suballoc_bo_map(&pipeline->bo));
++   assert(pipeline->cs.cur >= start && pipeline->cs.cur <= pipeline->cs.end);
++   uint32_t used = (pipeline->cs.cur - start) * sizeof(uint32_t);
++   pipeline->cs.end = pipeline->cs.cur;
++
++   mtx_lock(&dev->pipeline_mutex);
++   tu_suballoc_bo_trim(&dev->pipeline_suballoc, &pipeline->bo, used);
++   mtx_unlock(&dev->pipeline_mutex);
++}
++
+ static void
+ tu_append_executable(struct tu_pipeline *pipeline,
+                      const struct ir3_shader_variant *variant,
+@@ -4945,7 +4969,8 @@ tu_pipeline_finish(struct tu_pipeline *pipeline,
+                    const VkAllocationCallbacks *alloc)
+ {
+    tu_cs_finish(&pipeline->cs);
+-   TU_RMV(resource_destroy, dev, &pipeline->bo);
++   if (pipeline->bo.bo)
++      TU_RMV(resource_destroy, dev, &pipeline->bo);
+ 
+    mtx_lock(&dev->pipeline_mutex);
+    tu_suballoc_bo_free(&dev->pipeline_suballoc, &pipeline->bo);
+@@ -5092,6 +5117,7 @@ tu_pipeline_builder_build(struct tu_pipeline_builder *builder,
+    }
+ 
+    tu_pipeline_builder_emit_state<CHIP>(builder, *pipeline);
++   tu_pipeline_trim_cs(builder->device, *pipeline);
+ 
+    if ((*pipeline)->type == TU_PIPELINE_GRAPHICS_LIB) {
+       struct tu_graphics_lib_pipeline *library =
+@@ -5565,6 +5591,7 @@ tu_compute_pipeline_create(VkDevice device,
+ 
+    if (CHIP == A6XX) {
+       tu6_emit_load_state(dev, &pipeline->base, layout);
++      tu_pipeline_trim_cs(dev, &pipeline->base);
+    }
+ 
+    tu_append_executable(&pipeline->base, v, nir_initial_disasm);
+diff --git a/src/freedreno/vulkan/tu_pipeline.h b/src/freedreno/vulkan/tu_pipeline.h
+index 5967812..1be46a2 100644
+--- a/src/freedreno/vulkan/tu_pipeline.h
++++ b/src/freedreno/vulkan/tu_pipeline.h
+@@ -354,6 +354,9 @@ template <chip CHIP>
+ void
+ tu6_emit_shared_consts_enable(struct tu_crb &crb, bool shared_consts_enable);
+ 
++/* Each active stream needs its own set of output mappings. */
++static constexpr unsigned TU6_EMIT_VPC_MAX_DWORDS = 1024;
++
+ template <chip CHIP>
+ void
+ tu6_emit_vpc(struct tu_cs *cs,
+diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
+index b651c02..7ad394b 100644
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -3598,7 +3598,7 @@ tu_upload_shader(struct tu_device *dev,
+       size += TU6_EMIT_VFD_DEST_MAX_DWORDS;
+ 
+    const unsigned xs_size = 128;
+-   const unsigned vpc_size = 64 + (v->stream_output.num_outputs != 0 ? 256 : 0);
++   const unsigned vpc_size = TU6_EMIT_VPC_MAX_DWORDS;
+ 
+    for (auto& variant : {v, binning, safe_const, safe_const_binning}) {
+       if (variant) {
+@@ -3731,6 +3731,17 @@ tu_upload_shader(struct tu_device *dev,
+       }
+    }
+ 
++   if (likely(!dev->vk.memory_trace_data.is_enabled) &&
++       shader->cs.status == VK_SUCCESS && shader->bo.bo) {
++      uint32_t *start = static_cast<uint32_t *>(tu_suballoc_bo_map(&shader->bo));
++      assert(shader->cs.cur >= start && shader->cs.cur <= shader->cs.end);
++      uint32_t used = (shader->cs.cur - start) * sizeof(uint32_t);
++      shader->cs.end = shader->cs.cur;
++      mtx_lock(&dev->pipeline_mutex);
++      tu_suballoc_bo_trim(&dev->pipeline_suballoc, &shader->bo, used);
++      mtx_unlock(&dev->pipeline_mutex);
++   }
++
+    return VK_SUCCESS;
+ }
+ 
+diff --git a/src/freedreno/vulkan/tu_suballoc.cc b/src/freedreno/vulkan/tu_suballoc.cc
+index 56d415a..fd338de 100644
+--- a/src/freedreno/vulkan/tu_suballoc.cc
++++ b/src/freedreno/vulkan/tu_suballoc.cc
+@@ -129,6 +129,22 @@ tu_suballoc_bo_alloc(struct tu_suballoc_bo *suballoc_bo,
+    return VK_SUCCESS;
+ }
+ 
++void
++tu_suballoc_bo_trim(struct tu_suballocator *suballoc,
++                    struct tu_suballoc_bo *suballoc_bo,
++                    uint32_t used_size)
++{
++   assert(used_size <= suballoc_bo->size);
++   if (!suballoc->bo || suballoc->bo != suballoc_bo->bo)
++      return;
++
++   uint64_t offset = suballoc_bo->iova - suballoc->bo->iova;
++   if (offset + suballoc_bo->size == suballoc->next_offset) {
++      suballoc_bo->size = used_size;
++      suballoc->next_offset = offset + used_size;
++   }
++}
++
+ void
+ tu_suballoc_bo_free(struct tu_suballocator *suballoc, struct tu_suballoc_bo *bo)
+ {
+diff --git a/src/freedreno/vulkan/tu_suballoc.h b/src/freedreno/vulkan/tu_suballoc.h
+index cc2fbf7..3d8dfdb 100644
+--- a/src/freedreno/vulkan/tu_suballoc.h
++++ b/src/freedreno/vulkan/tu_suballoc.h
+@@ -57,6 +57,11 @@ tu_suballoc_bo_alloc(struct tu_suballoc_bo *suballoc_bo, struct tu_suballocator
+ void *
+ tu_suballoc_bo_map(struct tu_suballoc_bo *bo);
+ 
++void
++tu_suballoc_bo_trim(struct tu_suballocator *suballoc,
++                    struct tu_suballoc_bo *suballoc_bo,
++                    uint32_t used_size);
++
+ void
+ tu_suballoc_bo_free(struct tu_suballocator *suballoc, struct tu_suballoc_bo *bo);
+ 

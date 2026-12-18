@@ -1,0 +1,25 @@
+From: Brian Degenhardt <bmd@bmdhacks.com>
+Subject: tu: re-emit a draw state the previous pipeline held statically
+
+Mark dynamic graphics state dirty whenever a draw-state slot leaves static
+pipeline control so static values (such as zero blend constants from a
+non-blending pipeline) do not leak into a subsequent dynamic pipeline.
+
+Based on:
+https://github.com/bmdhacks/armsx2-turnip/commit/87bd6638
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 6905106..f5d47b1 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -6380,6 +6380,10 @@ tu_CmdBindPipeline(VkCommandBuffer commandBuffer,
+          tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DYNAMIC + i, pipeline->dynamic_state[i]);
+    }
+ 
++   if (cmd->state.pipeline_draw_states & ~set_state_mask)
++      BITSET_SET_RANGE(cmd->vk.dynamic_graphics_state.dirty, 0,
++                       MESA_VK_DYNAMIC_GRAPHICS_STATE_ENUM_MAX - 1);
++
+    cmd->state.pipeline_draw_states = set_state_mask;
+    u_foreach_bit(i, set_state_mask)
+       cmd->state.dynamic_state[i] = pipeline->dynamic_state[i];

@@ -1,0 +1,98 @@
+From: Amaral Adreno Tools, adapted for Turnip Duo
+Subject: tu: expose VK_EXT_depth_bias_control and VK_EXT_depth_range_unrestricted on A7xx+
+
+Expose VK_EXT_depth_bias_control (with honest partial feature bits matching
+Adreno hardware) and VK_EXT_depth_range_unrestricted on A7xx+ (opt-in only;
+identical emitted hardware state when not enabled, preserving Patch 43's
+far_plane_pos clamp). Requested by Eden and native Vulkan / PC workloads.
+
+Based on:
+https://github.com/rickamaral94/Amaral-Adreno-Tools/blob/main/patches/0004-depth-extensions.patch
+---
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index b68469e..4eacec2 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -344,10 +344,12 @@ get_device_extensions(const struct tu_physical_device *device,
+       .EXT_custom_border_color = true,
+       .EXT_custom_resolve = true,
+       .EXT_debug_marker = true,
++      .EXT_depth_bias_control = true,
+       .EXT_depth_clamp_control = true,
+       .EXT_depth_clamp_zero_one = true,
+       .EXT_depth_clip_control = true,
+       .EXT_depth_clip_enable = true,
++      .EXT_depth_range_unrestricted = device->info->chip >= 7,
+       .EXT_descriptor_buffer = true,
+       .EXT_descriptor_indexing = true,
+       .EXT_device_address_binding_report = true,
+@@ -738,6 +740,15 @@ tu_get_features(struct tu_physical_device *pdevice,
+    /* VK_KHR_depth_clamp_zero_one */
+    features->depthClampZeroOne = true;
+ 
++   /* VK_EXT_depth_bias_control: honest partial support matching Adreno HW.
++    * Adreno derives the least representable value natively from the depth
++    * format and has no UNORM/float override bit.
++    */
++   features->depthBiasControl = true;
++   features->depthBiasExact = true;
++   features->leastRepresentableValueForceUnormRepresentation = false;
++   features->floatRepresentation = false;
++
+    /* VK_EXT_depth_clip_control */
+    features->depthClipControl = true;
+ 
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index 5b0e37d..be671d1 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -2957,6 +2957,19 @@ static const enum mesa_vk_dynamic_graphics_state tu_viewport_state[] = {
+    MESA_VK_DYNAMIC_RS_DEPTH_CLAMP_ENABLE,
+ };
+ 
++/* VK_EXT_depth_range_unrestricted: A7xx+ does not clamp to [0,1] in
++ * hardware when depth clamp is disabled; keep forcing [0,1] clamp unless
++ * the app explicitly enables depth_range_unrestricted (and not
++ * depth_clamp_zero_one).
++ */
++static inline bool
++tu_force_zero_one_depth_clamp(const struct tu_device *dev)
++{
++   return !dev->vk.enabled_extensions.EXT_depth_range_unrestricted ||
++          dev->vk.enabled_extensions.EXT_depth_clamp_zero_one ||
++          dev->vk.enabled_extensions.KHR_depth_clamp_zero_one;
++}
++
+ template <chip CHIP>
+ static unsigned
+ tu6_viewport_nregs(const struct vk_viewport_state *vp)
+@@ -3058,7 +3071,8 @@ tu6_emit_viewport(struct tu_cs *cs,
+     * set range to [0,1] when rs->depth_clamp_enable is false.
+     */
+    bool zero_one_depth_clamp =
+-      CHIP >= A7XX && !rs->depth_clamp_enable && !far_plane_pos;
++      CHIP >= A7XX && !rs->depth_clamp_enable && !far_plane_pos &&
++      tu_force_zero_one_depth_clamp(cs->device);
+ 
+    for (uint32_t i = 0; i < vp->viewport_count; i++) {
+       const VkViewport *viewport = &vp->viewports[i];
+@@ -3947,7 +3961,8 @@ tu6_emit_rast(struct tu_cs *cs,
+                      .znear_clip_disable = !depth_clip_enable,
+                      .zfar_clip_disable = !depth_clip_enable || far_plane_pos,
+                      /* To support VK_EXT_depth_clamp_zero_one on a7xx+ */
+-                     .z_clamp_enable = rs->depth_clamp_enable || far_plane_pos || CHIP >= A7XX,
++                     .z_clamp_enable = rs->depth_clamp_enable || far_plane_pos ||
++                        (CHIP >= A7XX && tu_force_zero_one_depth_clamp(cs->device)),
+                      .zero_gb_scale_z = vp->depth_clip_negative_one_to_one ? 0 : 1,
+                      .vp_clip_code_ignore = 1));
+ 
+@@ -4178,7 +4193,8 @@ tu6_emit_rb_depth_cntl(struct tu_cs *cs,
+          .z_write_enable = ds->depth.test_enable && ds->depth.write_enable,
+          .zfunc = zfunc,
+          /* To support VK_EXT_depth_clamp_zero_one on a7xx+ */
+-         .z_clamp_enable = rs->depth_clamp_enable || CHIP >= A7XX,
++         .z_clamp_enable = rs->depth_clamp_enable ||
++            (CHIP >= A7XX && tu_force_zero_one_depth_clamp(cs->device)),
+          .z_read_enable =
+             (ds->depth.test_enable && (zfunc != FUNC_NEVER && zfunc != FUNC_ALWAYS)) ||
+             ds->depth.bounds_test.enable,

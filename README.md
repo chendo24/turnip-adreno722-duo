@@ -1,26 +1,59 @@
-# Turnip Duo v14.9
+# Turnip Duo v15.0
 
 **Vulkan driver for the Retroid Pocket Duo · Adreno 722 · Android 16**
 
-[**Download Turnip-Duo-v14.9.zip**](https://github.com/chendo24/turnip-adreno722-duo/releases/download/14.9/Turnip-Duo-v14.9.zip) · [Release notes](release_notes/14.9.md) · [Game tests](#1485-vs-149-on-the-duo) · [Benchmarks](#benchmarks) · [Known limits](#known-limits) · [Build from source](#technical-reference)
+[**Download Turnip-Duo-v15.0.zip**](https://github.com/chendo24/turnip-adreno722-duo/releases/download/15.0/Turnip-Duo-v15.0.zip) · [Release notes](release_notes/15.0.md) · [15.0 tests](benchmarks/15.0.md) · [Game tests](#1485-vs-149-on-the-duo) · [Benchmarks](#benchmarks) · [Known limits](#known-limits) · [Build from source](#technical-reference)
 
-Turnip Duo is an unofficial build of Mesa’s open-source Vulkan driver for the Retroid Pocket Duo. **14.9 reduces the CPU work needed to switch between similar graphics pipelines and record large uploads.** It also fixes a texture gradient check in the shader compiler and improves Vulkan resource handling. All [14.8.5](release_notes/14.8.5.md) and [14.8](release_notes/14.8.md) fixes are included.
+Turnip Duo is an unofficial build of Mesa’s open-source Vulkan driver for the Retroid Pocket Duo. **15.0 keeps all 80 patches from 14.9 and adds 34 curated patches (`a01`–`a34`) unlocking Adreno 722 tiled `sparseResidencyImage2D` (`2×`/`4×`/`8×` MSAA, MR `!47454`), upstream `a7xx_gen1` hardware fixes (MRs `!45752`, `!47042`), A7xx GMEM tessellation (MR `!46729`), A7xx `mad32.u16`/`addh.u32`/`cat.u16` shader codegen (MR `!47224`), upstream NIR/Vulkan/Turnip correctness & shader-compiler speedups, broader emulator support (PS2/ARMSX2, PS3/ARMSX3/RPCS3, Winlator/DXVK/vkd3d/UE5/FSR2), three new Vulkan extensions (`166 → 169`), and PGO hot-path optimizations.** All [14.9](release_notes/14.9.md), [14.8.5](release_notes/14.8.5.md), and [14.8](release_notes/14.8.md) fixes remain intact.
 
 ## Download & Install
 
-1. Download the [14.9 driver ZIP](https://github.com/chendo24/turnip-adreno722-duo/releases/download/14.9/Turnip-Duo-v14.9.zip). Leave it zipped.
-2. Open the GPU driver manager in an emulator with AdrenoTools support. Import the file and select **Turnip Duo v14.9**. Check any per-game driver selection.
+1. Download the [15.0 driver ZIP](https://github.com/chendo24/turnip-adreno722-duo/releases/download/15.0/Turnip-Duo-v15.0.zip). Leave it zipped.
+2. Open the GPU driver manager in an emulator with AdrenoTools support. Import the file and select **Turnip Duo v15.0**. Check any per-game driver selection.
 3. Restart the game. The first launch may need to prepare shaders. Your saves and existing shader caches can stay in place.
 
-No root access or custom driver properties are needed. To roll back, select your old driver or install [Turnip Duo v14.8.5](https://github.com/chendo24/turnip-adreno722-duo/releases/tag/14.8.5) and restart the game.
+No root access or custom driver properties are needed. To roll back, select your old driver or install [Turnip Duo v14.9](https://github.com/chendo24/turnip-adreno722-duo/releases/tag/14.9) and restart the game.
 
 | Build | Details |
 | --- | --- |
-| Driver | Mesa 27.0.0-devel · Vulkan 1.4.370 · arm64-v8a |
+| Driver | Mesa 27.0.0-devel · Vulkan 1.4.370 · arm64-v8a · 169 device extensions |
 | Package | AdrenoTools · Android API 30 minimum · 16 KB aligned · tested on Android 16 |
-| ZIP SHA-256 | `c609c66dbd2ad872807a1ee4e37e01dc40709c0d5d30df6d9554b49b59fe6b8e` |
+| ZIP SHA-256 | `7b814c3bf9cde43c643524caab3b51acbc1c559e7694be9e41944774e982587a` |
 
-## What changed in 14.9
+## What changed in 15.0
+
+- **Adreno 722 (`a7xx_gen1`) sparse residency & rendering correctness.** Unlocks tiled **`sparseResidencyImage2D`** (`2×`/`4×`/`8×` MSAA, `residencyStandard2DBlockShape = true`, Mesa MR `!47454`, `a26`), backports upstream `a7xx_gen1` hardware fixes (Mesa MR `!45752`, `a11` and MR `!47042` `constlen > 256` early-preamble disable, `a27`), adds A7xx CCU/UCHE/WFI flushing for declared feedback loops (`a06`), fixes A7xx generic clear after attachment loads (MR `!47617`, `a16`), fixes static-to-dynamic draw-state leakage (`a14`), preserves dynamic depth/stencil state across `pDepthStencilState == NULL` pipelines (MR `!46980`, `a32`), fixes sparse-MRT & subpass-drop LRZ tracking (MRs `!47371`/`!47417`, `a15`), adds minimal-memory 3D mip layout & `< 16 px` blit scissor fix (MR `!47073`, `a18`), backports nine NIR `copy_prop_vars` fixes (`a28`), workgroup/shared-var fixes (`a31`), corrupt disk-cache index reset (`a33`), sync OOM / NULL-BO / Turnip lifetime hardening (`a34`), and UE5 Nanite / VSM fixes (`a07`, `a08`).
+- **A7xx GMEM tessellation, native ISA codegen & faster shader compilation.** Enables hardware GMEM binning for tessellated render passes on A7XX+ with subdraw `PC_TF_BUFFER_SIZE` protection (Mesa MR `!46729`, `a20`, **-3.9% vs forced SYSMEM / -8.7% vs 14.9** with bit-identical pixels), backports the full 14-commit Mesa MR `!47224` emitting full-reg `mad.u16`, `umad_16x16_ir3`, `mad32.u16`, `addh.u32`, and `cat.u16` (`a19`), and cuts cold shader compilation (`T1`) by **`-1.86%`** across all five non-overlapping rounds via `copy_prop_vars` rewrite & O(1) simple deref compare (`a28`), `ir3_def_live_after` binary search (`a29`), `nir_dominance` block cache & SFU branch opts (`a30`), `cf_tree_order` / `range_analysis` (`a23`), `ir3_required_sync_flags` (`a25`), and a Full-LTO PGO refresh.
+- **CPU hot paths, extensions (`166 → 169`) & memory.** Cuts 4K draws CPU (`T3`, **`-3.31%`**), BOTW recording CPU (`BOTW D`, **`-2.01%`**), and 4K dynamic `vkCmdSetVertexInputEXT` recording (**`-59.2%` / `2.45×` faster**), adds `identity_layout` descriptor-bind and `dynamic_feedback_loops` fast paths (`a21`), trims unused pipeline/shader suballocator tail space (`a22`), exposes `VK_EXT_external_memory_host` with ARM64 TBI (`0xb4...`) untagging (`a02`), `VK_EXT_depth_bias_control` + `VK_EXT_depth_range_unrestricted` (`a12`), caches `/proc/meminfo` `MemAvailable` for 100 ms (`5.80 ms → 0.03 ms` for 500 queries, `a01`), and enables `EARLY_Z_LATE_Z` in SYSMEM for safe declared `gl_FragDepth` directions (`a05`).
+- **PS2, PS3 & Winlator/PC compatibility.** Adds opt-in threaded KGSL submission (`tu_threaded_submit`) enabled for `PCSX2`/`ARMSX2` (`2.34 ms → 0.08 ms` on 100-submit IFPC idle bursts) while keeping deferred submits for Switch/3DS so multi-submit workloads do not regress (`a03`), offers a second graphics queue for `ARMSX3`/`RPCS3` (`a04`), maps up to 32 API descriptor sets onto Adreno’s 7 HW bindless slots (`a10`), keeps retained GPL/LTO NIR serialized to prevent Android OOM crashes (`a09`), and adds `tlou-ii.exe` SSBO emulation (`a24`) plus scoped `DEVICE_LOCAL`-only memory for native PC Vulkan/FSR2 apps (`a13`).
+- **Verification on the Duo.** Both compiler builds passed **34/34** Gate G1 suites plus `emu_vk_bench` and `peanuts_vk_bench` with bit-identical render checksums and **zero GPU faults** ([parity log](profiles/parity-guard-v15.0.log)). Dedicated v15.0 feature (`8/8`) and silicon (`5/5` + `6/6`, including live `512×512` tiled sparse 2D bind/readback/sample/unbind) tests all passed, and two clean no-ccache Full-LTO builds produced byte-identical ZIPs.
+
+### 14.9 vs 15.0 on the Duo (Vulkan workloads)
+
+Median of five alternating runs per driver (`taskset 80`, screen off, disk shader cache disabled). All eight render and compute checksums matched identically. Real-game captures on 15.0 have not been recorded yet; see the [14.9 gameplay comparison](#1485-vs-149-on-the-duo) below for the carried-over Switch and 3DS routes.
+
+| Workload | Unit | 14.9 | 15.0 | Change |
+| --- | ---: | ---: | ---: | ---: |
+| Switch 1080p docked (SW3) | fps ↑ | 100.5 | 100.9 | +0.40% |
+| Switch 3K draws (SW2) | fps ↑ | 148.3 | 141.6 | -4.52% |
+| Cold shader compilation (T1) | ms ↓ | 70.043 | 68.739 | -1.86% |
+| 4K draws, CPU (T3) | ms ↓ | 0.634 | 0.613 | -3.31% |
+| Peanuts MK8D frame (PN1) | ms ↓ | 70.637 | 70.692 | +0.08% |
+| Peanuts encode, CPU (PN2) | ms ↓ | 1.673 | 1.703 | +1.79% |
+| 3DS dual screen at 4× (N3DS2) | fps ↑ | 28.2 | 28.3 | +0.35% |
+| 3DS 2K batches (N3DS3) | fps ↑ | 245.1 | 238.5 | -2.69% |
+| MSAA 4× 1080p (MD1) | fps ↑ | 524.5 | 520.4 | -0.78% |
+| Four-thread recording (AF2) | fps ↑ | 504.0 | 515.2 | +2.22% |
+| BOTW recording, CPU (BOTW D) | ms ↓ | 0.646 | 0.633 | -2.01% |
+| Large 6.31 MiB upload combined (124 samples) | ms ↓ | 2.029 | 2.019 | -0.49% |
+| 4K dynamic `vkCmdSetVertexInputEXT` CPU (`a21`) | ms ↓ | 0.336 | **0.137** | **-59.2%** |
+| 128×16 instanced GMEM tessellation (`a20`) | ms ↓ | 2.269 | **2.071** | **-8.7%** |
+| 500× `VK_EXT_memory_budget` queries (`a01`) | ms ↓ | 5.80 | **0.03** | **-99.5%** |
+| `ARMSX2` 100× IFPC idle submit burst (`a03`) | ms ↓ | 2.34 | **0.08** | **-96.6%** |
+
+[Full 15.0 results, trade-offs and raw per-round CSV](benchmarks/15.0.md) · [All 114 patches](patches/README.md#active-patch-list-114-applied-patches-and-one-read-only-guard)
+
+## What changed in 14.9 (carried over)
 
 - **Graphics.** The shader compiler now verifies that both texture gradients are present before selecting a fixed mip level. Changing pipelines can also clear the previous rasterization order flags. These fixes apply across games.
 - **CPU time.** The driver skips unchanged graphics state, calculates descriptor offsets once per pipeline layout and reuses large command buffers. It can hold up to 16 MiB of extra idle storage per Vulkan device. A separate shader change handles groups of threads reading the same value.
@@ -148,6 +181,7 @@ These are changes in the KGSL counters for the Peanuts game process. The entire 
 
 ## Known limits
 
+- **15.0** — Standalone Vulkan benchmarks, feature tests (`8/8`), and the full `34/34` dual-build hardware gate ran on one Retroid Pocket Duo with zero GPU faults; live in-game captures on 15.0 are pending owner testing. `T3` (4,000-draw CPU recording) was `0.037 ms` slower (`+5.99%`) due to descriptor-slot indirection (`a10`) and feedback-loop checks (`a06`), while `BOTW D` and `PN2` improved slightly. Threaded KGSL submission (`a03`) is scoped to `PCSX2`/`ARMSX2` because global threaded submit regressed multi-submit Switch/3DS workloads on Adreno 722 (`TU_THREADED_SUBMIT=0|1` overrides it at runtime). [15.0 results and limits](benchmarks/15.0.md)
 - **14.9** — We tested specific scenes on one Duo. In Link’s Awakening we recorded more dropped presentations in the initial short runs. See the [display comparison](benchmarks/14.9.md#android-presentation-timing-in-mabe-village). Both Mario Kart title demos and both Sky-High Sundae starts looked complete. New tracks can still show incomplete scenery during background shader preparation. One earlier Layton capture showed a 609 ms gap in display timestamps that did not recur. [Timing details and limits](benchmarks/14.9.md)
 
 - **Mario Kart 8 Deluxe** — With Background pipelines on in Peanuts Native 0.2.1, the title demo or a new track can briefly show incomplete scenery. On Sky-High Sundae, median preparation fell from 7.4 to 4.2 s, and the large ice cream cone appeared 0.18 s after the fade instead of 0.40 s. The first texture-heavy frame took **423 ms on 14.8 vs 351 ms on 14.7** (three first visits per version). The game still skipped draws while waiting for shaders. The earlier skybox fix addresses a separate depth issue. [Three first visits per driver](benchmarks/14.8-sky-high.csv)
@@ -279,7 +313,7 @@ These are the original 14.7 tables. They preserve the comparison with 14.6, Qual
 | **`85 °C`** | **95–100%** | 80–85% | 70% |
 | **`105 °C`** | **100%** | 100% | 100% |
 
-* **Peanuts Native** — Driver **`Turnip Duo v14.9`**, default memory mode (no `TU_DEBUG` override), **`Upscaler: SGSR1`**, **`Background pipelines: On`**.
+* **Peanuts Native** — Driver **`Turnip Duo v15.0`**, default memory mode (no `TU_DEBUG` override), **`Upscaler: SGSR1`**, **`Background pipelines: On`**.
 * **Eden / Citron / Sudachi:** Graphics Accuracy `Normal`, VSync `Mailbox` / `FIFO Relaxed`, Filter `Bilinear`.
 * **Azahar** — Select the Vulkan renderer to use a custom driver. The resolution and emulator version can affect game speed.
 
@@ -302,10 +336,11 @@ These are the original 14.7 tables. They preserve the comparison with 14.6, Qual
 </details>
 
 <details>
-<summary><strong>Release History (`v10.0` → `v14.9`)</strong> — click to expand</summary>
+<summary><strong>Release History (`v10.0` → `v15.0`)</strong> — click to expand</summary>
 
 | Version | Highlights | Notes |
 | :---: | :--- | :--- |
+| **[v15.0](release_notes/15.0.md)** | Tiled A722 `sparseResidencyImage2D` (MR `!47454`), upstream `a7xx_gen1` fixes (MRs `!45752`, `!47042`), A7xx GMEM tessellation (`!46729`), A7xx `mad32.u16`/`addh.u32`/`cat.u16` (`!47224`), NIR/Vulkan/Turnip correctness & compile speedups (`a14`–`a34`), `VK_EXT_external_memory_host` (Scudo TBI), `VK_EXT_depth_bias_control`/`unrestricted`, `>7` descriptor sets, serialized LTO NIR, opt-in PS2 threaded KGSL submit + sync hardening, PS3 2nd queue, `MemAvailable` cache, UE5/Winlator compat. | [15.0 tests](benchmarks/15.0.md) |
 | **[v14.9](release_notes/14.9.md)** | Reduces CPU work when switching pipelines and recording large uploads. Corrects texture gradients and Vulkan resource handling. | [14.9 tests](benchmarks/14.9.md) |
 | **[v14.8.5](release_notes/14.8.5.md)** | Corrects flickering light, green ice and the black Crazy Cap logo in Super Mario Odyssey on Adreno 722 | [14.8.5.md](release_notes/14.8.5.md) |
 | **[v14.8](release_notes/14.8.md)** | BOTW water and shrine rendering, Azahar framebuffer copies, shader reuse, parallel shader preparation and a new game-based compiler profile | [14.8.md](release_notes/14.8.md) |
@@ -321,23 +356,24 @@ These are the original 14.7 tables. They preserve the comparison with 14.6, Qual
 <details>
 <summary><strong>Release verification and source build</strong></summary>
 
-The [build defaults](release-defaults.env) pin Mesa `dbfb907dbf0dcc32f49434c7d4d1ba81876ad280`, Android NDK r29 and the [Duo compiler profile](profiles/pgo_v149.profdata). The Android package uses full LTO and static libzstd 1.5.7. The profile retains 4,665 unchanged records from 14.8.5 and updates seven records using [four fresh game captures](benchmarks/14.9.md#compiler-profile). The [patch directory](patches/README.md) contains 80 applied changes and one hardware check.
+The [build defaults](release-defaults.env) pin Mesa `dbfb907dbf0dcc32f49434c7d4d1ba81876ad280`, Android NDK r29 and the [Duo compiler profile](profiles/pgo_v150.profdata). The Android package uses full LTO and static libzstd 1.5.7. The profile retains 4,441 unchanged records (+ 39 base-only) from 14.9 (21 real-game captures) and updates 192 changed functions plus 69 new functions using [12 fresh Full-LTO on-device captures](benchmarks/15.0.md#compiler-profile). The [patch directory](patches/README.md) contains 114 applied changes and one hardware check.
 
 ```bash
 # Check that the patches apply to the pinned source
-BUILD_VERSION=14.9 PATCH_ONLY=1 bash turnip_builder.sh
+BUILD_VERSION=15.0 PATCH_ONLY=1 bash turnip_builder.sh
 
 # Build the Android package
-BUILD_VERSION=14.9 bash turnip_builder.sh
+BUILD_VERSION=15.0 bash turnip_builder.sh
 ```
 
-The output is `out/Turnip-Duo-v14.9.zip`. Three clean builds with the compiler cache disabled produced identical ZIP files, including one built from the Git source archive. The [hardware test log](profiles/parity-guard-v14.9.log) compares the release with a separate build using `-fno-strict-aliasing`. Both ran the same [508 + 4 boundary input](benchmarks/14.8-constant-limit.md) as the 14.8 release. Both passed 34 of 34 suites with matching render checksums and zero GPU faults. LLVM discarded the `ir3_legalize` counters in the comparison build because its control flow differed. All three release builds accepted the updated profile.
+The output is `out/Turnip-Duo-v15.0.zip`. Two clean builds with the compiler cache disabled produced identical `libvulkan_freedreno.so` and ZIP files. The [hardware test log](profiles/parity-guard-v15.0.log) compares the release with a separate build using `-fno-strict-aliasing`. Both passed 34 of 34 Gate G1 suites plus `emu_vk_bench` and `peanuts_vk_bench` with bit-identical render checksums and zero GPU faults.
 
 | Component | SHA-256 |
 | --- | --- |
-| `libvulkan_freedreno.so` | `4d561dd52ed88c3346c997181d643527f810cf84421858d71fdeeb9e2a91f01b` |
-| PGO data | `9fed43cb4e2234f2f285e5b95ddb87acbe039b29741cca870f2451446ea6efdd` |
-| Patch set | `3e623970fffb11c6e11e36f79b40b43bd4a4d18e449e1aac4b994b6d7ea475bc` |
+| `libvulkan_freedreno.so` | `d7b484c22b7c3456a933eedc945eddaf433f6d46a9428504b0e6be6c48f81580` |
+| `libvulkan_freedreno.so` (`-fno-strict-aliasing`) | `8752ce5620a163357796bb34d950c7c1e27a344598e2105a42de20a772849063` |
+| PGO data (`pgo_v150.profdata`) | `ddb4ee2dad1a030ce8eae611420ac33e0b8db1d37f1a7704e6126565e712833c` |
+| Patch set | `f1544646054f6db2a6b648a926f1d8ad364a3d057046f5f4fd0f1b7434c0abf2` |
 
 For everyday use, leave the memory mode on automatic. Forcing GMEM caused a GPU timeout during a 14.7 diagnostic run of Breath of the Wild. The 14.8, 14.8.5 and 14.9 game results above use automatic memory selection.
 
@@ -350,7 +386,8 @@ The [release workflow](.github/workflows/turnip_builder.yml) checks the expected
 
 ## Credits & Licenses
 
-* **14.9 contributions** — [Mesa, bmdhacks and Droid-Deck](benchmarks/14.9.md#source-and-verification) for the original work behind the new patches.
+* **15.0 contributions** — [Upstream Mesa & Igalia (`Danylo Piliaiev`, `Emma Anholt`, `Daniel Schürmann`, `Karmjit Mahil`, `rusmitkov`, `Ali Milhim`, `Iván Briano`, `Samuel Pitoiset`, `Timur Kristóf`, `Georg Lehmann`, `utzcoz`, `sergeymetallic`), Brian Degenhardt (`bmdhacks`), Droid-Deck (`K11MCH1`, `xlulx`, `maxjivi05`), `rickamaral94`, `whitebelyash`, `joonhoekim`, and `The412Banner`](benchmarks/15.0.md#source-and-verification); integrated, tuned, and verified on Adreno 722 by `chendo24` with **Gemini Neon**.
+* **14.9 contributions** — [Mesa, bmdhacks and Droid-Deck](benchmarks/14.9.md#source-and-verification) for the original work behind the 14.9 patches.
 * **v14.8 through v14.9** — Maintained by `chendo24` with OpenAI Codex. The linked backports retain their upstream authorship.
 * **Mesa Freedreno Project:** Mesa graphics development team (MIT License).
 * **Base Patch Set:** `vauzi` (`sw` branch) and `WinNative-Emu` (IMapper5 / UBWC swapchain).

@@ -1,0 +1,159 @@
+From: Iván Briano & Samuel Pitoiset
+Subject: vulkan/runtime: preserve dynamic D/S state when unused and fix cbAttachmentCount
+
+1. Do not add/overwrite depth-stencil pipeline state when a graphics pipeline
+   does not include D/S state (Mesa MR !46980, Reviewed-by Danylo Piliaiev;
+   fixes EXT_dynamic_rendering_unused_attachments + extended dynamic state).
+2. Revert "vulkan: ignore cbAttachmentCount when needed" per Vulkan spec
+   clarification (merged 83a4a9fa313, Mesa MR !47342).
+---
+diff --git a/src/vulkan/runtime/vk_graphics_state.c b/src/vulkan/runtime/vk_graphics_state.c
+index bdc3e6f..ddb2ecc 100644
+--- a/src/vulkan/runtime/vk_graphics_state.c
++++ b/src/vulkan/runtime/vk_graphics_state.c
+@@ -866,21 +866,36 @@ vk_stencil_test_face_state_init(struct vk_stencil_test_face_state *face,
+ static void
+ vk_depth_stencil_state_init(struct vk_depth_stencil_state *ds,
+                             const BITSET_WORD *dynamic,
+-                            const VkPipelineDepthStencilStateCreateInfo *ds_info)
++                            const VkPipelineDepthStencilStateCreateInfo *ds_info,
++                            struct vk_render_pass_state *rp)
+ {
+    *ds = (struct vk_depth_stencil_state) {
+       .stencil.write_enable = true,
+    };
+-   if (!ds_info)
++
++   /* With VK_EXT_dynamic_rendering_unused_attachments, we may have a
++    * render pass with depth/stencil attachments and a pipeline that does
++    * not use them. Infer their corresponding tests to be disabled if that's
++    * the case.
++    */
++   bool has_depth = true;
++   bool has_stencil = true;
++   if (vk_render_pass_state_has_attachment_info(rp)) {
++      has_depth = rp->attachments & MESA_VK_RP_ATTACHMENT_DEPTH_BIT;
++      has_stencil = rp->attachments & MESA_VK_RP_ATTACHMENT_STENCIL_BIT;
++   }
++
++   /* No ds_info or no attachments at all means we ignore the whole thing. */
++   if (!ds_info || !(has_depth || has_stencil))
+       return;
+ 
+-   ds->depth.test_enable = ds_info->depthTestEnable;
++   ds->depth.test_enable = ds_info->depthTestEnable && has_depth;
+    ds->depth.write_enable = ds_info->depthWriteEnable;
+    ds->depth.compare_op = ds_info->depthCompareOp;
+    ds->depth.bounds_test.enable = ds_info->depthBoundsTestEnable;
+    ds->depth.bounds_test.min = ds_info->minDepthBounds;
+    ds->depth.bounds_test.max = ds_info->maxDepthBounds;
+-   ds->stencil.test_enable = ds_info->stencilTestEnable;
++   ds->stencil.test_enable = ds_info->stencilTestEnable && has_stencil;
+    vk_stencil_test_face_state_init(&ds->stencil.front, &ds_info->front);
+    vk_stencil_test_face_state_init(&ds->stencil.back, &ds_info->back);
+ }
+@@ -1028,21 +1043,17 @@ vk_color_blend_state_init(struct vk_color_blend_state *cb,
+    cb->logic_op_enable = cb_info->logicOpEnable;
+    cb->logic_op = cb_info->logicOp;
+ 
+-   /* Per spec, attachmentCount and pAttachments are ignored if
+-    * BLEND_ENABLES, BLEND_EQUATIONS, WRITE_MASKS, and BLEND_ADVANCED are all
+-    * dynamic. BLEND_ADVANCED is implicitly dynamic when
+-    * advancedBlendCoherentOperations is not enabled.
++   assert(cb_info->attachmentCount <= MESA_VK_MAX_COLOR_ATTACHMENTS);
++   cb->attachment_count = cb_info->attachmentCount;
++
++   /* Per spec, pAttachments is ignored if BLEND_ENABLES, BLEND_EQUATIONS,
++    * WRITE_MASKS, and BLEND_ADVANCED are all dynamic.
+     */
+    bool full_dynamic = IS_DYNAMIC(CB_BLEND_ENABLES) &&
+                        IS_DYNAMIC(CB_BLEND_EQUATIONS) &&
+                        IS_DYNAMIC(CB_WRITE_MASKS) &&
+                        IS_DYNAMIC(CB_BLEND_ADVANCED);
+ 
+-   if (!full_dynamic) {
+-      assert(cb_info->attachmentCount <= MESA_VK_MAX_COLOR_ATTACHMENTS);
+-      cb->attachment_count = cb_info->attachmentCount;
+-   }
+-
+    /* Advanced blend state is ignored if CB_BLEND_ADVANCED is dynamic */
+    const VkPipelineColorBlendAdvancedStateCreateInfoEXT *advanced = NULL;
+    if (!IS_DYNAMIC(CB_BLEND_ADVANCED)) {
+@@ -1050,8 +1061,9 @@ vk_color_blend_state_init(struct vk_color_blend_state *cb,
+          PIPELINE_COLOR_BLEND_ADVANCED_STATE_CREATE_INFO_EXT);
+    }
+ 
+-   for (uint32_t a = 0; a < cb->attachment_count; a++) {
+-      const VkPipelineColorBlendAttachmentState *att = &cb_info->pAttachments[a];
++   for (uint32_t a = 0; a < cb_info->attachmentCount; a++) {
++      const VkPipelineColorBlendAttachmentState *att =
++         full_dynamic ? NULL : &cb_info->pAttachments[a];
+ 
+       cb->attachments[a] = (struct vk_color_blend_attachment_state) {
+          .blend_enable = IS_DYNAMIC(CB_BLEND_ENABLES) || att->blendEnable,
+@@ -1076,8 +1088,7 @@ vk_color_blend_state_init(struct vk_color_blend_state *cb,
+       vk_find_struct_const(cb_info->pNext, PIPELINE_COLOR_WRITE_CREATE_INFO_EXT);
+    if (!IS_DYNAMIC(CB_COLOR_WRITE_ENABLES) && cw_info != NULL) {
+       uint8_t color_write_enables = 0;
+-      assert(full_dynamic ||
+-             cb_info->attachmentCount == cw_info->attachmentCount);
++      assert(cb_info->attachmentCount == cw_info->attachmentCount);
+       for (uint32_t a = 0; a < cw_info->attachmentCount; a++) {
+          if (cw_info->pColorWriteEnables[a])
+             color_write_enables |= BITFIELD_BIT(a);
+@@ -1702,8 +1713,15 @@ vk_graphics_pipeline_state_fill(const struct vk_device *device,
+       if (info->pMultisampleState != NULL)
+          needs |= MESA_VK_GRAPHICS_STATE_MULTISAMPLE_BIT;
+ 
+-      /* Always need D/S state due to VK_EXT_dynamic_rendering_unused_attachments */
+-      needs |= MESA_VK_GRAPHICS_STATE_DEPTH_STENCIL_BIT;
++      /* If there's a a pDepthStencilState, add the bit to needs. If the
++       * pipeline declared every bit to be dynamic, it will be filtered out
++       * later in this function anyway.
++       * We may need to ignore it if the pipeline does not use any depth or
++       * stencil attachments, but that will be handled in
++       * vk_depth_stencil_state_init().
++       */
++      if (info->pDepthStencilState != NULL)
++         needs |= MESA_VK_GRAPHICS_STATE_DEPTH_STENCIL_BIT;
+ 
+       needs |= MESA_VK_GRAPHICS_STATE_INPUT_ATTACHMENT_MAP_BIT;
+    }
+@@ -1849,29 +1867,6 @@ vk_graphics_pipeline_state_fill(const struct vk_device *device,
+    const VkRenderingAttachmentLocationInfoKHR *cal_info =
+       vk_find_struct_const(info->pNext, RENDERING_ATTACHMENT_LOCATION_INFO_KHR);
+ 
+-   VkPipelineDepthStencilStateCreateInfo custom_ds_info;
+-   /* With VK_EXT_dynamic_rendering_unused_attachments, we must explicitly
+-    * disable depth and stencil if pDepthStencilState may not be a valid
+-    * pointer. Dynamic renderpasses are allowed to have depth/stencil
+-    * attachments even when the pipeline have them as VK_FORMAT_UNDEFINED,
+-    * in which case pDepthStencilState may not be a valid pointer and we
+-    * cannot access it even if depth/stencil state is statically specified
+-    * by the pipeline.
+-    */
+-   if ((needs & MESA_VK_GRAPHICS_STATE_DEPTH_STENCIL_BIT) &&
+-       vk_render_pass_state_has_attachment_info(&rp)) {
+-      bool has_depth = rp.attachments & MESA_VK_RP_ATTACHMENT_DEPTH_BIT;
+-      bool has_stencil = rp.attachments & MESA_VK_RP_ATTACHMENT_STENCIL_BIT;
+-
+-      if (!has_depth && !has_stencil) {
+-         custom_ds_info = (VkPipelineDepthStencilStateCreateInfo){
+-            .depthTestEnable = false,
+-            .stencilTestEnable = false,
+-         };
+-         ds_info = &custom_ds_info;
+-      }
+-   }
+-
+    /*
+     * Finally, fill out all the states
+     */
+@@ -1885,6 +1880,7 @@ vk_graphics_pipeline_state_fill(const struct vk_device *device,
+    /* render pass state is special and we just copy it */
+ #define vk_render_pass_state_init(s, d, i) *s = rp
+ #define vk_multiview_state_init(s, d, i) vk_multiview_state_init(s, state->mv, driver_mv, info)
++#define vk_depth_stencil_state_init(s, d, i) vk_depth_stencil_state_init(s, d, i, &rp)
+ 
+    FOREACH_STATE_GROUP(INIT_STATE_IF_NEEDED)
+ 

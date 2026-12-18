@@ -1,0 +1,168 @@
+From: Upstream Mesa (Emma Anholt, Ian Romanick, ShriramShastry, Icenowy Zheng) & Joonhoe Kim
+Subject: nir/ir3: dominance block cache, algebraic/preamble opts, and SFU branch
+
+1. Cache unstructured block list in nir_dominance (~7% faster CFG-heavy compile, MR !46938).
+2. Algebraic opts: ~a&(a|b) -> ~a&b (MR !47285) and (~a|b)&(a|c) -> bitfield_select (MR !47071).
+3. Allow nir_opt_preamble to hoist is_null_descriptor (MR !47290).
+4. Avoid predicating leaf blocks containing SFU transcendentals (rsq/sqrt/rcp/exp2/log2/sin/cos)
+   so waves skipping the branch do not waste SFU slots (joonhoekim/mesa-a8xx 0035).
+---
+diff --git a/src/compiler/nir/nir_dominance.c b/src/compiler/nir/nir_dominance.c
+index 968842c..84448d3 100644
+--- a/src/compiler/nir/nir_dominance.c
++++ b/src/compiler/nir/nir_dominance.c
+@@ -121,16 +121,19 @@ calc_dom_frontier(nir_block *block)
+  */
+ 
+ static void
+-calc_dom_children(nir_function_impl *impl)
++calc_dom_children(nir_function_impl *impl, nir_block **blocks,
++                  unsigned num_blocks)
+ {
+    void *mem_ctx = ralloc_parent(impl);
+ 
+-   nir_foreach_block_unstructured(block, impl) {
++   for (unsigned i = 0; i < num_blocks; i++) {
++      nir_block *block = blocks[i];
+       if (block->imm_dom)
+          block->imm_dom->num_dom_children++;
+    }
+ 
+-   nir_foreach_block_unstructured(block, impl) {
++   for (unsigned i = 0; i < num_blocks; i++) {
++      nir_block *block = blocks[i];
+       if (!block->num_dom_children) {
+          block->dom_children = NULL;
+          continue;
+@@ -145,7 +148,8 @@ calc_dom_children(nir_function_impl *impl)
+       block->num_dom_children = 0;
+    }
+ 
+-   nir_foreach_block_unstructured(block, impl) {
++   for (unsigned i = 0; i < num_blocks; i++) {
++      nir_block *block = blocks[i];
+       if (block->imm_dom) {
+          block->imm_dom->dom_children[block->imm_dom->num_dom_children++] = block;
+       }
+@@ -174,27 +178,36 @@ nir_calc_dominance_impl(nir_function_impl *impl)
+ 
+    nir_metadata_require(impl, nir_metadata_block_index);
+ 
++   /* Walking the CF tree is relatively expensive, and we need to make several
++    * passes over the blocks, so collect them into an array in index order.
++    */
++   const unsigned num_blocks = impl->num_blocks;
++   nir_block **blocks = malloc(num_blocks * sizeof(*blocks));
++   unsigned n = 0;
+    nir_foreach_block_unstructured(block, impl) {
++      assert(block->index == n);
++      blocks[n++] = block;
+       init_block(block, impl);
+    }
++   assert(n == num_blocks);
+ 
++   /* blocks[0] is the start block, which dominates itself. */
+    bool progress = true;
+    while (progress) {
+       progress = false;
+-      nir_foreach_block_unstructured(block, impl) {
+-         if (block != nir_start_block(impl))
+-            progress |= calc_dominance(block);
+-      }
++      for (unsigned i = 1; i < num_blocks; i++)
++         progress |= calc_dominance(blocks[i]);
+    }
+ 
+-   nir_foreach_block_unstructured(block, impl) {
+-      calc_dom_frontier(block);
+-   }
++   for (unsigned i = 0; i < num_blocks; i++)
++      calc_dom_frontier(blocks[i]);
+ 
+    nir_block *start_block = nir_start_block(impl);
+    start_block->imm_dom = NULL;
+ 
+-   calc_dom_children(impl);
++   calc_dom_children(impl, blocks, num_blocks);
++
++   free(blocks);
+ 
+    uint32_t dfs_index = 1;
+    calc_dfs_indices(start_block, &dfs_index);
+diff --git a/src/compiler/nir/nir_opt_algebraic.py b/src/compiler/nir/nir_opt_algebraic.py
+index 33fc40c..bfb840e 100644
+--- a/src/compiler/nir/nir_opt_algebraic.py
++++ b/src/compiler/nir/nir_opt_algebraic.py
+@@ -281,6 +281,7 @@ optimizations += [
+    (('ior', ('iand', a, b), ('ior', a, c)), ('ior', a, c)),
+    # (a & b) & (a | c)  =>  b & (a & (a | c))  =>  b & a
+    (('iand', ('iand', a, b), ('ior', a, c)), ('iand', a, b)),
++   (('iand', ('inot', a), ('ior', a, b)), ('iand', ('inot', a), b)),
+    (('ieq', ('iand', a, '#b(is_pos_power_of_two)'), b), ('ine', ('iand', a, b), 0)),
+    (('ine', ('iand', a, '#b(is_pos_power_of_two)'), b), ('ieq', ('iand', a, b), 0)),
+    (('uge', ('iand', a, '#b(is_pos_power_of_two)'), b), ('ine', ('iand', a, b), 0)),
+@@ -2766,6 +2767,7 @@ optimizations.extend([
+    (('bitfield_select', ('ineg', ('b2i', 'a@1')), b, c), ('bcsel', a, b, c)),
+ 
+    (('ixor', ('iand', a, ('ixor', b, c)), c), ('bitfield_select', a, b, c), 'options->has_bitfield_select'),
++   (('iand', ('ior', ('inot', a), b), ('ior', a, c)), ('bitfield_select', a, b, c), 'options->has_bitfield_select'),
+ 
+    # Other patterns could create 1bit bitfield_select, but that's really just bcsel.
+    (('bitfield_select@1', a, b, c), ('bcsel', a, b, c)),
+diff --git a/src/compiler/nir/nir_opt_preamble.c b/src/compiler/nir/nir_opt_preamble.c
+index 3f98290..96a3a4f 100644
+--- a/src/compiler/nir/nir_opt_preamble.c
++++ b/src/compiler/nir/nir_opt_preamble.c
+@@ -241,6 +241,7 @@ can_move_intrinsic(nir_intrinsic_instr *instr, opt_preamble_ctx *ctx)
+    case nir_intrinsic_load_constant_agx:
+    case nir_intrinsic_bindless_image_agx:
+    case nir_intrinsic_bindless_sampler_agx:
++   case nir_intrinsic_is_null_descriptor:
+       return can_move_srcs(&instr->instr, ctx);
+ 
+    /* Image/SSBO loads can be moved if they are CAN_REORDER and their
+diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compiler_nir.c
+index 403f150..72539a1 100644
+--- a/src/freedreno/ir3/ir3_compiler_nir.c
++++ b/src/freedreno/ir3/ir3_compiler_nir.c
+@@ -4881,6 +4881,26 @@ instr_can_be_predicated(nir_instr *instr)
+    UNREACHABLE("Checked all cases");
+ }
+ 
++static bool
++is_sfu_alu(nir_instr *instr)
++{
++   if (instr->type != nir_instr_type_alu)
++      return false;
++
++   switch (nir_instr_as_alu(instr)->op) {
++   case nir_op_frsq:
++   case nir_op_fsqrt:
++   case nir_op_frcp:
++   case nir_op_fexp2:
++   case nir_op_flog2:
++   case nir_op_fsin:
++   case nir_op_fcos:
++      return true;
++   default:
++      return false;
++   }
++}
++
+ static bool
+ block_can_be_predicated(nir_block *block)
+ {
+@@ -4891,6 +4911,13 @@ block_can_be_predicated(nir_block *block)
+          return false;
+       }
+ 
++      /* Predicated SFU instructions are paid for even when the whole wave
++       * skips the block, and they cost far more than the branch.
++       */
++      if (is_sfu_alu(instr)) {
++         return false;
++      }
++
+       /* Limit the size of predicated blocks: even when the branch condition is
+        * divergent, it may still be uniform within a wave. When this happens for
+        * very large blocks, predication causes a large overhead because the

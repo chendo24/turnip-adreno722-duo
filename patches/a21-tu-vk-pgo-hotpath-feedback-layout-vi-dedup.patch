@@ -1,0 +1,261 @@
+From: Turnip Duo + Upstream Mesa (a1715ff7609)
+Subject: tu/vk: PGO hot-path opts for feedback_loops, identity layouts, static binds, and CmdSetVertexInputEXT
+
+1. Mirror dynamic_feedback_loops into cmd->state so tu6_draw_common avoids a
+   cold cmd->vk.dynamic_graphics_state cacheline read on every draw.
+2. Add layout->identity_layout fastpath in tu_bind_descriptor_sets and
+   tu_bind_push_descriptor_set to avoid per-bind util_bitcount calls for
+   standard dense descriptor layouts.
+3. Backport upstream a1715ff7609 (MR !47374): gate dynamic descriptor reserved-
+   set allocation/copy on dyn_idx rather than dynamic_offset_offset.
+4. Deduplicate vk_common_CmdSetVertexInputEXT (#10 PGO hotspot) so identical
+   repeated dynamic vertex-input calls skip dirtying VI/VI_BINDING_STRIDES and
+   avoid redundant VFD draw-state rebuilds in tu_emit_draw_state.
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index b69105e..5ac3335 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -5296,9 +5296,12 @@ tu_bind_descriptor_sets(struct tu_cmd_buffer *cmd,
+       bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS && cmd->state.program &&
+       cmd->state.program->uses_bindless_base_addrs;
+ 
+-   unsigned end_slot = tu_pipeline_layout_slot(
+-      layout, tu_pipeline_layout_entry(
+-                 layout, info->firstSet + info->descriptorSetCount));
++   const bool identity = layout->identity_layout;
++   unsigned end_slot = likely(identity)
++      ? MIN2(info->firstSet + info->descriptorSetCount, layout->num_sets)
++      : tu_pipeline_layout_slot(
++           layout, tu_pipeline_layout_entry(
++                      layout, info->firstSet + info->descriptorSetCount));
+    if (end_slot > descriptors_state->max_sets_bound) {
+       descriptors_state->max_sets_bound = end_slot;
+       sets_changed = true;
+@@ -5310,20 +5313,32 @@ tu_bind_descriptor_sets(struct tu_cmd_buffer *cmd,
+     */
+    unsigned dynamic_offset_offset = 0;
+    if (info->firstSet && info->descriptorSetCount) {
+-      unsigned first_entry = tu_pipeline_layout_entry(layout, info->firstSet);
++      unsigned first_entry = likely(identity)
++         ? info->firstSet
++         : tu_pipeline_layout_entry(layout, info->firstSet);
+       if (first_entry < layout->num_sets)
+          dynamic_offset_offset = layout->set[first_entry].dynamic_offset_start;
+    }
+ 
+    for (unsigned i = 0; i < info->descriptorSetCount; ++i) {
+-      if (!tu_pipeline_layout_has_set(layout, i + info->firstSet))
+-         continue;
+-
+-      unsigned idx = tu_pipeline_layout_entry(layout, i + info->firstSet);
++      unsigned api_set = i + info->firstSet;
++      unsigned idx, slot;
++      bool has_slot;
++      if (likely(identity)) {
++         if (unlikely(api_set >= layout->num_sets))
++            continue;
++         idx = api_set;
++         slot = api_set;
++         has_slot = true;
++      } else {
++         if (!tu_pipeline_layout_has_set(layout, api_set))
++            continue;
++         idx = tu_pipeline_layout_entry(layout, api_set);
++         has_slot = (layout->slot_mask & (1u << idx)) != 0;
++         slot = has_slot ? tu_pipeline_layout_slot(layout, idx) : 0;
++      }
+       uint32_t bit = 1u << idx;
+       VK_FROM_HANDLE(tu_descriptor_set, set, info->pDescriptorSets[i]);
+-      bool has_slot = (layout->slot_mask & bit) != 0;
+-      unsigned slot = has_slot ? tu_pipeline_layout_slot(layout, idx) : 0;
+       uint64_t new_iova = set ? (set->va | BINDLESS_DESCRIPTOR_64B) : 0;
+ 
+       if (!(descriptors_state->valid_sets_mask & bit) ||
+@@ -5460,7 +5475,10 @@ tu_bind_descriptor_sets(struct tu_cmd_buffer *cmd,
+    if ((sets_changed && uses_bindless_base_addrs) || has_inline_uniforms)
+       cmd->state.dirty |= TU_CMD_DIRTY_SHADER_CONSTS;
+ 
+-   if (dynamic_offset_offset) {
++   /* dynamic_offset_offset also counts sets below firstSet, so it can be
++    * nonzero even when this call consumed no dynamic offsets (upstream a1715ff7609).
++    */
++   if (dyn_idx) {
+       if (dynamic_offset_offset > descriptors_state->max_dynamic_offset_size) {
+          descriptors_state->max_dynamic_offset_size = dynamic_offset_offset;
+          dynamic_changed = true;
+@@ -5714,15 +5732,25 @@ tu_bind_push_descriptor_set(struct tu_cmd_buffer *cmd,
+                             uint32_t set_idx,
+                             VkPipelineBindPoint bind_point)
+ {
+-   if (!tu_pipeline_layout_has_set(pipe_layout, set_idx))
+-      return;
++   uint32_t entry, slot;
++   bool has_slot;
++   if (likely(pipe_layout->identity_layout)) {
++      if (unlikely(set_idx >= pipe_layout->num_sets))
++         return;
++      entry = set_idx;
++      slot = set_idx;
++      has_slot = true;
++   } else {
++      if (!tu_pipeline_layout_has_set(pipe_layout, set_idx))
++         return;
++      entry = tu_pipeline_layout_entry(pipe_layout, set_idx);
++      has_slot = (pipe_layout->slot_mask & (1u << entry)) != 0;
++      slot = has_slot ? tu_pipeline_layout_slot(pipe_layout, entry) : 0;
++   }
+ 
+    struct tu_descriptor_state *descriptors_state =
+       tu_get_descriptors_state(cmd, bind_point);
+-   const uint32_t entry = tu_pipeline_layout_entry(pipe_layout, set_idx);
+    const uint32_t bit = 1u << entry;
+-   const bool has_slot = (pipe_layout->slot_mask & bit) != 0;
+-   const uint32_t slot = has_slot ? tu_pipeline_layout_slot(pipe_layout, entry) : 0;
+    const uint64_t new_iova = set->va | BINDLESS_DESCRIPTOR_64B;
+    bool sets_changed = false;
+ 
+@@ -9677,14 +9705,22 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+    if (cmd->state.dirty & TU_CMD_DIRTY_FS)
+       tu_flush_dynamic_input_attachments<CHIP>(cmd);
+ 
++   if (unlikely((dyn_dirty &&
++                 BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
++                             MESA_VK_DYNAMIC_ATTACHMENT_FEEDBACK_LOOP_ENABLE)) ||
++                (cmd->state.dirty & TU_CMD_DIRTY_DRAW_STATE))) {
++      cmd->state.dynamic_feedback_loops =
++         cmd->vk.dynamic_graphics_state.feedback_loops;
++   }
++
+    /* ARMSX2 feedback-loop coherency on a7xx: flush color CCU + UCHE + WFI
+     * before draws that declare an attachment feedback loop so emulators can
+     * omit per-draw color->FS barriers. Overlapping primitives within one draw
+     * remain governed by raster_order_attachment_access.
+     */
+    if (CHIP == A7XX &&
+-       (cmd->vk.dynamic_graphics_state.feedback_loops |
+-        cmd->state.pipeline_feedback_loops) != 0)
++       unlikely((cmd->state.dynamic_feedback_loops |
++                 cmd->state.pipeline_feedback_loops) != 0))
+       cmd->state.renderpass_cache.flush_bits |=
+          TU_CMD_FLAG_CCU_CLEAN_COLOR | TU_CMD_FLAG_CACHE_INVALIDATE |
+          TU_CMD_FLAG_WAIT_FOR_IDLE;
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index aed01c8..3437888 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -654,6 +654,7 @@ struct tu_cmd_state
+    bool raster_order_attachment_access_valid;
+    bool blit_cache_cleaned;
+    VkImageAspectFlags pipeline_feedback_loops;
++   VkImageAspectFlags dynamic_feedback_loops;
+    bool pipeline_writes_shading_rate;
+    bool pipeline_reads_shading_rate;
+    bool pipeline_accesses_smask;
+diff --git a/src/freedreno/vulkan/tu_descriptor_set.cc b/src/freedreno/vulkan/tu_descriptor_set.cc
+index e97e9c3..0a64dd8 100644
+--- a/src/freedreno/vulkan/tu_descriptor_set.cc
++++ b/src/freedreno/vulkan/tu_descriptor_set.cc
+@@ -638,6 +638,10 @@ tu_CreatePipelineLayout(VkDevice _device,
+       layout->num_sets++;
+       layout->api_set_mask |= BITFIELD_BIT(set);
+    }
++   layout->identity_layout =
++      layout->num_sets == layout->num_api_sets &&
++      layout->api_set_mask == BITFIELD_MASK(layout->num_sets) &&
++      layout->slot_mask == layout->api_set_mask;
+ 
+    layout->push_constant_size = 0;
+ 
+diff --git a/src/freedreno/vulkan/tu_descriptor_set.h b/src/freedreno/vulkan/tu_descriptor_set.h
+index da19d13..9b8c7fb 100644
+--- a/src/freedreno/vulkan/tu_descriptor_set.h
++++ b/src/freedreno/vulkan/tu_descriptor_set.h
+@@ -120,6 +120,7 @@ struct tu_pipeline_layout
+    uint32_t num_api_sets;
+    uint32_t api_set_mask;
+    uint32_t slot_mask;
++   bool identity_layout;
+ 
+    unsigned char blake3[BLAKE3_KEY_LEN];
+ };
+diff --git a/src/vulkan/runtime/vk_graphics_state.c b/src/vulkan/runtime/vk_graphics_state.c
+index 47785ca..bdc3e6f 100644
+--- a/src/vulkan/runtime/vk_graphics_state.c
++++ b/src/vulkan/runtime/vk_graphics_state.c
+@@ -2556,6 +2556,9 @@ vk_common_CmdSetVertexInputEXT(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
+    struct vk_dynamic_graphics_state *dyn = &cmd->dynamic_graphics_state;
+ 
++   bool vi_changed = !BITSET_TEST(dyn->set, MESA_VK_DYNAMIC_VI);
++   bool strides_changed = !BITSET_TEST(dyn->set, MESA_VK_DYNAMIC_VI_BINDING_STRIDES);
++
+    uint32_t bindings_valid = 0;
+    for (uint32_t i = 0; i < vertexBindingDescriptionCount; i++) {
+       const VkVertexInputBindingDescription2EXT *desc =
+@@ -2567,15 +2570,27 @@ vk_common_CmdSetVertexInputEXT(VkCommandBuffer commandBuffer,
+ 
+       const uint32_t b = desc->binding;
+       bindings_valid |= BITFIELD_BIT(b);
+-      dyn->vi->bindings[b].stride = desc->stride;
+-      dyn->vi->bindings[b].input_rate = desc->inputRate;
+-      dyn->vi->bindings[b].divisor = desc->divisor;
++      if (dyn->vi->bindings[b].stride != desc->stride ||
++          dyn->vi->bindings[b].input_rate != desc->inputRate ||
++          dyn->vi->bindings[b].divisor != desc->divisor) {
++         dyn->vi->bindings[b].stride = desc->stride;
++         dyn->vi->bindings[b].input_rate = desc->inputRate;
++         dyn->vi->bindings[b].divisor = desc->divisor;
++         vi_changed = true;
++      }
+ 
+       /* Also set bindings_strides in case a driver is keying off that */
+-      dyn->vi_binding_strides[b] = desc->stride;
++      if (dyn->vi_binding_strides[b] != desc->stride) {
++         dyn->vi_binding_strides[b] = desc->stride;
++         strides_changed = true;
++      }
+    }
+ 
+-   dyn->vi->bindings_valid = bindings_valid;
++   if (dyn->vi->bindings_valid != bindings_valid) {
++      dyn->vi->bindings_valid = bindings_valid;
++      vi_changed = true;
++      strides_changed = true;
++   }
+    SET_DYN_VALUE(dyn, VI_BINDINGS_VALID, vi_bindings_valid, bindings_valid);
+ 
+    uint32_t attributes_valid = 0;
+@@ -2589,16 +2604,26 @@ vk_common_CmdSetVertexInputEXT(VkCommandBuffer commandBuffer,
+ 
+       const uint32_t a = desc->location;
+       attributes_valid |= BITFIELD_BIT(a);
+-      dyn->vi->attributes[a].binding = desc->binding;
+-      dyn->vi->attributes[a].format = desc->format;
+-      dyn->vi->attributes[a].offset = desc->offset;
++      if (dyn->vi->attributes[a].binding != desc->binding ||
++          dyn->vi->attributes[a].format != desc->format ||
++          dyn->vi->attributes[a].offset != desc->offset) {
++         dyn->vi->attributes[a].binding = desc->binding;
++         dyn->vi->attributes[a].format = desc->format;
++         dyn->vi->attributes[a].offset = desc->offset;
++         vi_changed = true;
++      }
++   }
++   if (dyn->vi->attributes_valid != attributes_valid) {
++      dyn->vi->attributes_valid = attributes_valid;
++      vi_changed = true;
+    }
+-   dyn->vi->attributes_valid = attributes_valid;
+ 
+    BITSET_SET(dyn->set, MESA_VK_DYNAMIC_VI);
+    BITSET_SET(dyn->set, MESA_VK_DYNAMIC_VI_BINDING_STRIDES);
+-   BITSET_SET(dyn->dirty, MESA_VK_DYNAMIC_VI);
+-   BITSET_SET(dyn->dirty, MESA_VK_DYNAMIC_VI_BINDING_STRIDES);
++   if (vi_changed)
++      BITSET_SET(dyn->dirty, MESA_VK_DYNAMIC_VI);
++   if (strides_changed)
++      BITSET_SET(dyn->dirty, MESA_VK_DYNAMIC_VI_BINDING_STRIDES);
+ }
+ 
+ void

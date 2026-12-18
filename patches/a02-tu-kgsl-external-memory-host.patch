@@ -1,0 +1,284 @@
+From: jpolo1224 & Brian Degenhardt <bmd@bmdhacks.com>, adapted for Turnip Duo
+Subject: tu/kgsl: expose VK_EXT_external_memory_host with ARM64 tagged host pointer support
+
+Map application-owned page-aligned host memory directly for the GPU via
+IOCTL_KGSL_GPUOBJ_IMPORT (KGSL_USER_MEM_TYPE_ADDR, writeback + I/O-coherent),
+clearing Android's ARM64 TBI top-byte heap tag before passing the address to
+KGSL while preserving the application's pointer as bo->map and never unmapping
+it on vkUnmapMemory or BO destruction.
+
+Based on:
+https://github.com/bmdhacks/armsx2-turnip/commit/67ba10004118e09c91e90a7c390a5a65d20d05f9
+https://github.com/bmdhacks/armsx2-turnip/commit/1a537e24ba68e1a2889df37d21ca0dc441bfe3a6
+---
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index a7402f6..b68469e 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -360,6 +360,9 @@ get_device_extensions(const struct tu_physical_device *device,
+       .EXT_extended_dynamic_state2 = true,
+       .EXT_extended_dynamic_state3 = true,
+       .EXT_external_memory_dma_buf = true,
++      /* Imports are I/O-coherent and cached: only where KGSL keeps that flag */
++      .EXT_external_memory_host = device->instance->knl->bo_init_userptr != NULL &&
++                                  device->has_cached_coherent_memory,
+       .EXT_filter_cubic = device->info->props.has_tex_filter_cubic,
+       .EXT_fragment_density_map = true,
+       .EXT_fragment_density_map_offset = true,
+@@ -1474,6 +1477,9 @@ tu_get_properties(struct tu_physical_device *pdevice,
+    os_get_page_size(&os_page_size);
+    props->minPlacedMemoryMapAlignment = os_page_size;
+ 
++   /* VK_EXT_external_memory_host: after os_page_size is read */
++   props->minImportedHostPointerAlignment = os_page_size;
++
+    /* VK_EXT_multi_draw */
+    props->maxMultiDrawCount = 2048;
+ 
+@@ -3959,7 +3965,18 @@ tu_AllocateMemory(VkDevice _device,
+ 
+    const uint64_t alignment = mem->vk.alignment;
+ 
+-   if (fd_info && fd_info->handleType) {
++   if (mem->vk.host_ptr) {
++      /* the common runtime keeps the import's pointer and handle type */
++      if (mem->vk.import_handle_type !=
++             VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT ||
++          (reinterpret_cast<uintptr_t>(mem->vk.host_ptr) & (os_page_size - 1)) ||
++          (pAllocateInfo->allocationSize & (os_page_size - 1)))
++         result = vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++      else
++         result = tu_bo_init_userptr(device, &mem->bo,
++                                     pAllocateInfo->allocationSize,
++                                     mem->vk.host_ptr);
++   } else if (fd_info && fd_info->handleType) {
+       assert(fd_info->handleType ==
+                 VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
+              fd_info->handleType ==
+@@ -4805,6 +4822,35 @@ tu_GetMemoryFdPropertiesKHR(VkDevice _device,
+    return VK_SUCCESS;
+ }
+ 
++VKAPI_ATTR VkResult VKAPI_CALL
++tu_GetMemoryHostPointerPropertiesEXT(
++   VkDevice _device,
++   VkExternalMemoryHandleTypeFlagBits handleType,
++   const void *pHostPointer,
++   VkMemoryHostPointerPropertiesEXT *pMemoryHostPointerProperties)
++{
++   VK_FROM_HANDLE(tu_device, device, _device);
++   const struct tu_physical_device *pdev = device->physical_device;
++
++   if (handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT ||
++       (reinterpret_cast<uintptr_t>(pHostPointer) & (os_page_size - 1)))
++      return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++
++   /* The pages stay the application's and KGSL maps them I/O-coherent and
++    * cached: only the cached, coherent types describe that.
++    */
++   uint32_t bits = 0;
++   for (uint32_t i = 0; i < pdev->memory.non_lazy_type_count; i++) {
++      const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++                                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
++                                         VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
++      if ((pdev->memory.types[i] & want) == want)
++         bits |= 1u << i;
++   }
++   pMemoryHostPointerProperties->memoryTypeBits = bits;
++   return VK_SUCCESS;
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ tu_GetPhysicalDeviceMultisamplePropertiesEXT(
+    VkPhysicalDevice                            physicalDevice,
+diff --git a/src/freedreno/vulkan/tu_knl.cc b/src/freedreno/vulkan/tu_knl.cc
+index 2e40e7d..4e33b5e 100644
+--- a/src/freedreno/vulkan/tu_knl.cc
++++ b/src/freedreno/vulkan/tu_knl.cc
+@@ -90,6 +90,23 @@ tu_bo_init_new_explicit_iova(struct tu_device *dev,
+    return VK_SUCCESS;
+ }
+ 
++VkResult
++tu_bo_init_userptr(struct tu_device *dev, struct tu_bo **bo, uint64_t size,
++                   void *ptr)
++{
++   if (!dev->instance->knl->bo_init_userptr)
++      return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++
++   VkResult result = dev->instance->knl->bo_init_userptr(dev, bo, size, ptr);
++   if (result != VK_SUCCESS)
++      return result;
++
++   if (!(*bo)->unique_id)
++      (*bo)->unique_id = (*bo)->gem_handle;
++
++   return VK_SUCCESS;
++}
++
+ VkResult
+ tu_bo_init_dmabuf(struct tu_device *dev,
+                   struct tu_bo **bo,
+diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
+index 58a94ed..02f4f4a 100644
+--- a/src/freedreno/vulkan/tu_knl.h
++++ b/src/freedreno/vulkan/tu_knl.h
+@@ -68,6 +68,10 @@ struct tu_bo {
+    bool never_unmap : 1;
+    bool cached_non_coherent : 1;
+    bool lazy : 1;
++   /* The memory belongs to the application (VK_EXT_external_memory_host): freeing the
++    * BO must not unmap it (never_unmap covers vkUnmapMemory; kgsl_bo_finish checks this)
++    */
++   bool host_ptr : 1;
+ 
+    bool dump;
+ 
+@@ -159,6 +163,9 @@ struct tu_knl {
+                               uint64_t size, uint64_t align,
+                               enum tu_bo_alloc_flags flags, int prime_fd);
+    int (*bo_export_dmabuf)(struct tu_device *dev, struct tu_bo *bo);
++   /* Optional: wrap application memory for the GPU (VK_EXT_external_memory_host) */
++   VkResult (*bo_init_userptr)(struct tu_device *dev, struct tu_bo **out_bo,
++                               uint64_t size, void *ptr);
+    VkResult (*bo_alloc_lazy)(struct tu_device *dev, struct tu_bo *bo);
+    VkResult (*bo_map)(struct tu_device *dev, struct tu_bo *bo, void *placed_addr);
+    void (*bo_allow_dump)(struct tu_device *dev, struct tu_bo *bo);
+@@ -239,6 +246,10 @@ tu_bo_init_new(struct tu_device *dev, struct vk_object_base *base,
+       flags, NULL, name);
+ }
+ 
++VkResult
++tu_bo_init_userptr(struct tu_device *dev, struct tu_bo **bo, uint64_t size,
++                   void *ptr);
++
+ VkResult
+ tu_bo_init_dmabuf(struct tu_device *dev,
+                   struct tu_bo **bo,
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index 5e91917..fea1a14 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -17,6 +17,7 @@
+ #include "ion/ion_4.19.h"
+ #include "msm_kgsl.h"
+ 
++#include "util/detect_arch.h"
+ #include "util/libsync.h"
+ #include "util/os_file.h"
+ #include "util/timespec.h"
+@@ -790,6 +791,97 @@ kgsl_bo_init_dmabuf(struct tu_device *dev,
+    return VK_SUCCESS;
+ }
+ 
++/* VK_EXT_external_memory_host: KGSL maps the application's own pages for the GPU
++ * (KGSL_USER_MEM_TYPE_ADDR). The kernel keeps them pinned while the object exists.
++ * An import that KGSL did not map I/O-coherent is refused (KGSL drops the flag
++ * quietly on an MMU without I/O coherence), so CPU and GPU see each other's writes
++ * without cache maintenance. The mapping stays the application's: neither
++ * vkUnmapMemory (never_unmap) nor freeing the object (host_ptr) unmaps it.
++ *
++ * priv_len is the size on purpose: for user-address imports KGSL reads it as the
++ * length of the range to map.
++ *
++ * Android tags heap pointers in the top byte (bionic heap tagging on aarch64's
++ * top-byte-ignore), so memory from malloc arrives as 0xb4... KGSL looks the
++ * address up as given and fails such an import with EFAULT. It gets the address
++ * without the tag; the CPU mapping keeps the application's pointer unchanged.
++ */
++static uint64_t
++kgsl_untagged_addr(const void *ptr)
++{
++   uint64_t addr = reinterpret_cast<uintptr_t>(ptr);
++#if DETECT_ARCH_AARCH64
++   addr &= (UINT64_C(1) << 56) - 1;
++#endif
++   return addr;
++}
++
++static VkResult
++kgsl_bo_init_userptr(struct tu_device *dev,
++                     struct tu_bo **out_bo,
++                     uint64_t size,
++                     void *ptr)
++{
++   struct kgsl_gpuobj_import_useraddr import_addr = {
++      .virtaddr = kgsl_untagged_addr(ptr),
++   };
++   struct kgsl_gpuobj_import req = {
++      .priv = reinterpret_cast<uintptr_t>(&import_addr),
++      .priv_len = size,
++      .flags = ((uint64_t) KGSL_CACHEMODE_WRITEBACK << KGSL_CACHEMODE_SHIFT) |
++               KGSL_MEMFLAGS_IOCOHERENT,
++      .type = KGSL_USER_MEM_TYPE_ADDR,
++   };
++
++   int ret = safe_ioctl(dev->physical_device->local_fd,
++                        IOCTL_KGSL_GPUOBJ_IMPORT, &req);
++   if (ret)
++      return vk_errorf(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE,
++                       "Failed to import host memory (%s)\n", strerror(errno));
++
++   struct kgsl_gpuobj_info info_req = {
++      .id = req.id,
++   };
++
++   ret = safe_ioctl(dev->physical_device->local_fd,
++                    IOCTL_KGSL_GPUOBJ_INFO, &info_req);
++   if (ret || !(info_req.flags & KGSL_MEMFLAGS_IOCOHERENT)) {
++      const int err = errno;
++      struct kgsl_gpumem_free_id free_req = {
++         .id = req.id,
++      };
++      safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUMEM_FREE_ID,
++                 &free_req);
++
++      if (ret)
++         return vk_errorf(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE,
++                          "Failed to get host memory info (%s)\n", strerror(err));
++      return vk_errorf(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE,
++                       "Host memory import is not I/O-coherent\n");
++   }
++
++   struct tu_bo* bo = tu_device_lookup_bo(dev, req.id);
++   assert(bo && bo->gem_handle == 0);
++
++   *bo = (struct tu_bo) {
++      .gem_handle = req.id,
++      .size = info_req.size,
++      .iova = info_req.gpuaddr,
++      .map = ptr,
++      .name = tu_debug_bos_add(dev, info_req.size, "host"),
++      .refcnt = 1,
++      .shared_fd = -1,
++      .never_unmap = true,
++      .host_ptr = true,
++   };
++
++   tu_dump_bo_init(dev, bo);
++
++   *out_bo = bo;
++
++   return VK_SUCCESS;
++}
++
+ static int
+ kgsl_bo_export_dmabuf(struct tu_device *dev, struct tu_bo *bo)
+ {
+@@ -842,7 +934,7 @@ kgsl_bo_finish(struct tu_device *dev, struct tu_bo *bo)
+    tu_debug_bos_del(dev, bo);
+    tu_dump_bo_del(dev, bo);
+ 
+-   if (bo->map) {
++   if (bo->map && !bo->host_ptr) {
+       TU_RMV(bo_unmap, dev, bo);
+       munmap(bo->map, bo->size);
+       bo->map = NULL;
+@@ -2550,6 +2642,7 @@ static const struct tu_knl kgsl_knl_funcs = {
+       .submitqueue_close = kgsl_submitqueue_close,
+       .bo_init = kgsl_bo_init,
+       .bo_init_dmabuf = kgsl_bo_init_dmabuf,
++      .bo_init_userptr = kgsl_bo_init_userptr,
+       .bo_export_dmabuf = kgsl_bo_export_dmabuf,
+       .bo_map = kgsl_bo_map,
+       .bo_allow_dump = kgsl_bo_allow_dump,

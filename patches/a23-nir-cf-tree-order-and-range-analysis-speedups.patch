@@ -1,0 +1,827 @@
+From: Upstream Mesa (Daniel Schürmann, MR !46906 + cf_tree_order), adapted for Turnip Duo
+Subject: nir: O(1) cf_tree_order block traversal and range_analysis query-loop speedups
+
+1. Maintain a source-order linked list of NIR blocks (cf_tree_order, upstream
+   8d5c718ecf0..476a4e0a1b4) for O(1) nir_foreach_block / nir_block_cf_tree_next.
+2. Merge upstream MR !46906 range_analysis speedups onto Patches 81-84:
+   skip clearing new result slots (-1.225%), read ALU source bit_sizes directly
+   (-0.713%), specialize perform_analysis with static analysis_ops (-0.611%),
+   skip unused operands for fixed fsat/b2i bounds (-0.129%), and uint8_t stack sizes.
+---
+diff --git a/src/compiler/list.h b/src/compiler/list.h
+index 460a4f7..65281fe 100644
+--- a/src/compiler/list.h
++++ b/src/compiler/list.h
+@@ -330,6 +330,35 @@ exec_list_validate(const struct exec_list *list)
+    }
+ }
+ 
++/**
++ * Remove all nodes from a to b (inclusive) from their original list and
++ * place them in the list out
++ *
++ * a and b must belong to the same list. out must be empty. a may equal b.
++ */
++static inline void
++exec_list_remove_range(struct exec_list *out,
++                       struct exec_node *a,
++                       struct exec_node *b)
++{
++   assert(exec_list_is_empty(out));
++
++   struct exec_node *before = a->prev;
++   struct exec_node *after = b->next;
++   before->next = after;
++   after->prev = before;
++
++   out->head_sentinel.next = a;
++   a->prev = &out->head_sentinel;
++
++   b->next = &out->tail_sentinel;
++   out->tail_sentinel.prev = b;
++
++#ifndef NDEBUG
++   exec_list_validate(out);
++#endif
++}
++
+ /**
+  * Iterate through two lists at once.  Stops at the end of the shorter list.
+  *
+diff --git a/src/compiler/nir/nir.c b/src/compiler/nir/nir.c
+index 2ff1d43..335734e 100644
+--- a/src/compiler/nir/nir.c
++++ b/src/compiler/nir/nir.c
+@@ -686,6 +686,7 @@ nir_function_impl_create_bare(nir_shader *shader)
+ 
+    exec_list_make_empty(&impl->body);
+    exec_list_make_empty(&impl->locals);
++   exec_list_make_empty(&impl->cf_tree_order);
+    impl->ssa_alloc = 0;
+    impl->num_blocks = 0;
+    impl->valid_metadata = nir_metadata_none;
+@@ -701,6 +702,7 @@ nir_function_impl_create_bare(nir_shader *shader)
+    impl->end_block = end_block;
+ 
+    exec_list_push_tail(&impl->body, &start_block->cf_node.node);
++   exec_list_push_tail(&impl->cf_tree_order, &start_block->cf_tree_order);
+ 
+    start_block->successors[0] = end_block;
+    nir_block_add_pred(end_block, start_block);
+@@ -771,6 +773,9 @@ nir_if_create(nir_function_impl *impl)
+    exec_list_push_tail(&if_stmt->else_list, &else_stmt->cf_node.node);
+    else_stmt->cf_node.parent = &if_stmt->cf_node;
+ 
++   then->cf_tree_order.next = &else_stmt->cf_tree_order;
++   else_stmt->cf_tree_order.prev = &then->cf_tree_order;
++
+    return if_stmt;
+ }
+ 
+@@ -1932,43 +1937,8 @@ nir_def_all_uses_ignore_sign_bit(const nir_def *def)
+ }
+ 
+ nir_block *
+-nir_block_unstructured_next(nir_block *block)
+-{
+-   if (block == NULL) {
+-      /* nir_foreach_block_unstructured_safe() will call this function on a
+-       * NULL block after the last iteration, but it won't use the result so
+-       * just return NULL here.
+-       */
+-      return NULL;
+-   }
+-
+-   nir_cf_node *cf_next = nir_cf_node_next(&block->cf_node);
+-   if (cf_next == NULL && block->cf_node.parent->type == nir_cf_node_function)
+-      return NULL;
+-
+-   if (cf_next && cf_next->type == nir_cf_node_block)
+-      return nir_cf_node_as_block(cf_next);
+-
+-   return nir_block_cf_tree_next(block);
+-}
+-
+-nir_block *
+-nir_unstructured_start_block(nir_function_impl *impl)
+-{
+-   return nir_start_block(impl);
+-}
+-
+-nir_block *
+-nir_block_cf_tree_next(nir_block *block)
++nir_block_cf_tree_next_for_validation(nir_block *block)
+ {
+-   if (block == NULL) {
+-      /* nir_foreach_block_safe() will call this function on a NULL block
+-       * after the last iteration, but it won't use the result so just return
+-       * NULL here.
+-       */
+-      return NULL;
+-   }
+-
+    assert(block->impl->structured);
+ 
+    nir_cf_node *cf_next = nir_cf_node_next(&block->cf_node);
+@@ -2006,13 +1976,8 @@ nir_block_cf_tree_next(nir_block *block)
+ }
+ 
+ nir_block *
+-nir_block_cf_tree_prev(nir_block *block)
++nir_block_cf_tree_prev_for_validation(nir_block *block)
+ {
+-   if (block == NULL) {
+-      /* do this for consistency with nir_block_cf_tree_next() */
+-      return NULL;
+-   }
+-
+    assert(block->impl->structured);
+ 
+    nir_cf_node *cf_prev = nir_cf_node_prev(&block->cf_node);
+diff --git a/src/compiler/nir/nir.h b/src/compiler/nir/nir.h
+index 2189036..2a40bf5 100644
+--- a/src/compiler/nir/nir.h
++++ b/src/compiler/nir/nir.h
+@@ -3628,6 +3628,9 @@ typedef struct nir_block {
+    struct util_dynarray predecessors;
+    nir_block *_preds_storage[2];
+ 
++   /* Link in list, maintained in source-code order */
++   struct exec_node cf_tree_order;
++
+    /*
+     * this node's immediate dominator in the dominance tree - set to NULL for
+     * the start block and any unreachable blocks.
+@@ -4127,6 +4130,9 @@ typedef struct nir_function_impl {
+    /** list of nir_cf_node */
+    struct exec_list body;
+ 
++   /** list of nir_block */
++   struct exec_list cf_tree_order;
++
+    nir_block *end_block;
+ 
+    /** list for all local variables in the function */
+@@ -4176,21 +4182,13 @@ nir_impl_last_block(nir_function_impl *impl)
+ static inline nir_cf_node *
+ nir_cf_node_next(nir_cf_node *node)
+ {
+-   struct exec_node *next = exec_node_get_next(&node->node);
+-   if (exec_node_is_tail_sentinel(next))
+-      return NULL;
+-   else
+-      return exec_node_data(nir_cf_node, next, node);
++   return exec_node_data_next(nir_cf_node, node, node);
+ }
+ 
+ static inline nir_cf_node *
+ nir_cf_node_prev(nir_cf_node *node)
+ {
+-   struct exec_node *prev = exec_node_get_prev(&node->node);
+-   if (exec_node_is_head_sentinel(prev))
+-      return NULL;
+-   else
+-      return exec_node_data(nir_cf_node, prev, node);
++   return exec_node_data_prev(nir_cf_node, node, node);
+ }
+ 
+ static inline bool
+@@ -5200,35 +5198,53 @@ nir_def_is_unused(nir_def *ssa)
+  */
+ void nir_sort_unstructured_blocks(nir_function_impl *impl);
+ 
+-/** Returns the next block
+- *
+- * For structured control-flow, this follows the same order as
+- * nir_block_cf_tree_next().  For unstructured control-flow the blocks are in
+- * reverse post-DFS order.  (See nir_sort_unstructured_blocks() above.)
+- */
+-nir_block *nir_block_unstructured_next(nir_block *block);
+-nir_block *nir_unstructured_start_block(nir_function_impl *impl);
+-
+-#define nir_foreach_block_unstructured(block, impl)                           \
+-   for (nir_block *block = nir_unstructured_start_block(impl); block != NULL; \
+-        block = nir_block_unstructured_next(block))
++#define nir_foreach_block_unstructured(block, impl) \
++   foreach_list_typed(nir_block, block, cf_tree_order, &impl->cf_tree_order)
+ 
+-#define nir_foreach_block_unstructured_safe(block, impl)       \
+-   for (nir_block *block = nir_unstructured_start_block(impl), \
+-                  *next = nir_block_unstructured_next(block);  \
+-        block != NULL;                                         \
+-        block = next, next = nir_block_unstructured_next(block))
++#define nir_foreach_block_unstructured_safe(block, impl) \
++   foreach_list_typed_safe(nir_block, block, cf_tree_order, &impl->cf_tree_order)
+ 
+ /*
+  * finds the next basic block in source-code order, returns NULL if there is
+  * none
+  */
+ 
+-nir_block *nir_block_cf_tree_next(nir_block *block);
++static inline nir_block*
++nir_block_cf_tree_next(nir_block *block)
++{
++   if (block == NULL) {
++      /* nir_foreach_block_safe() will call this function on a NULL block
++       * after the last iteration, but it won't use the result so just return
++       * NULL here.
++       */
++      return NULL;
++   }
++
++   /*
++    * The linked list is still valid for unstructured but may have weaker
++    * ordering properties than passes using this function will expect
++    */
++   assert(block->impl->structured);
++
++   return exec_node_data_next(nir_block, block, cf_tree_order);
++}
++
++nir_block *nir_block_cf_tree_next_for_validation(nir_block *block);
+ 
+ /* Performs the opposite of nir_block_cf_tree_next() */
+ 
+-nir_block *nir_block_cf_tree_prev(nir_block *block);
++static inline nir_block*
++nir_block_cf_tree_prev(nir_block *block)
++{
++   if (block == NULL) {
++      /* do this for consistency with nir_block_cf_tree_next() */
++      return NULL;
++   }
++   assert(block->impl->structured);
++   return exec_node_data_prev(nir_block, block, cf_tree_order);
++}
++
++nir_block *nir_block_cf_tree_prev_for_validation(nir_block *block);
+ 
+ /* Gets the first block in a CF node in source-code order */
+ 
+diff --git a/src/compiler/nir/nir_clone.c b/src/compiler/nir/nir_clone.c
+index db6020b..773ffd9 100644
+--- a/src/compiler/nir/nir_clone.c
++++ b/src/compiler/nir/nir_clone.c
+@@ -682,6 +682,7 @@ nir_cf_list_clone(nir_cf_list *dst, nir_cf_list *src, nir_cf_node *parent,
+                   struct hash_table *remap_table)
+ {
+    exec_list_make_empty(&dst->list);
++   exec_list_make_empty(&dst->cf_tree_order);
+    dst->impl = src->impl;
+ 
+    if (exec_list_is_empty(&src->list))
+@@ -700,6 +701,7 @@ nir_cf_list_clone(nir_cf_list *dst, nir_cf_list *src, nir_cf_node *parent,
+    nir_block *nblk = nir_block_create(dst->impl);
+    nblk->cf_node.parent = parent;
+    exec_list_push_tail(&dst->list, &nblk->cf_node.node);
++   exec_list_push_tail(&dst->cf_tree_order, &nblk->cf_tree_order);
+ 
+    clone_cf_list(&state, &dst->list, &src->list);
+ 
+diff --git a/src/compiler/nir/nir_control_flow.c b/src/compiler/nir/nir_control_flow.c
+index 2776ad3..1cdc2c2 100644
+--- a/src/compiler/nir/nir_control_flow.c
++++ b/src/compiler/nir/nir_control_flow.c
+@@ -193,6 +193,8 @@ split_block_beginning(nir_block *block)
+       exec_list_push_tail(&new_block->instr_list, &phi->instr.node);
+    }
+ 
++   exec_node_insert_node_before(&block->cf_tree_order, &new_block->cf_tree_order);
++
+    return new_block;
+ }
+ 
+@@ -319,6 +321,7 @@ split_block_end(nir_block *block)
+       move_successors(block, new_block);
+    }
+ 
++   exec_node_insert_after(&block->cf_tree_order, &new_block->cf_tree_order);
+    return new_block;
+ }
+ 
+@@ -403,6 +406,14 @@ insert_non_block(nir_block *before, nir_cf_node *node, nir_block *after)
+    if (!nir_block_ends_in_jump(before))
+       link_block_to_non_block(before, node);
+    link_non_block_to_block(node, after);
++
++   nir_block *node_first = nir_cf_node_cf_tree_first(node);
++   before->cf_tree_order.next = &node_first->cf_tree_order;
++   node_first->cf_tree_order.prev = &before->cf_tree_order;
++
++   nir_block *node_last = nir_cf_node_cf_tree_last(node);
++   node_last->cf_tree_order.next = &after->cf_tree_order;
++   after->cf_tree_order.prev = &node_last->cf_tree_order;
+ }
+ 
+ /* walk up the control flow tree to find the innermost enclosed loop */
+@@ -432,6 +443,9 @@ nir_loop_add_continue_construct(nir_loop *loop)
+    replace_pred_succs(header, cont, preheader);
+ 
+    link_blocks(cont, header, NULL);
++
++   nir_block *loop_last_block = nir_loop_last_block(loop);
++   exec_node_insert_after(&loop_last_block->cf_tree_order, &cont->cf_tree_order);
+ }
+ 
+ void
+@@ -447,6 +461,8 @@ nir_loop_remove_continue_construct(nir_loop *loop)
+    nir_block_remove_pred(header, cont);
+ 
+    exec_node_remove(&cont->cf_node.node);
++
++   exec_node_remove(&cont->cf_tree_order);
+ }
+ 
+ static void
+@@ -581,6 +597,7 @@ stitch_blocks(nir_block *before, nir_block *after)
+          remove_phi_src(after->successors[1], after);
+       unlink_block_successors(after);
+       exec_node_remove(&after->cf_node.node);
++      exec_node_remove(&after->cf_tree_order);
+ 
+       return nir_after_block(before);
+    } else {
+@@ -594,6 +611,7 @@ stitch_blocks(nir_block *before, nir_block *after)
+ 
+       exec_list_append(&before->instr_list, &after->instr_list);
+       exec_node_remove(&after->cf_node.node);
++      exec_node_remove(&after->cf_tree_order);
+ 
+       return last_before_instr ? nir_after_instr(last_before_instr) : nir_before_block(before);
+    }
+@@ -609,6 +627,7 @@ nir_cf_node_insert(nir_cursor cursor, nir_cf_node *node)
+    if (node->type == nir_cf_node_block) {
+       nir_block *block = nir_cf_node_as_block(node);
+       exec_node_insert_after(&before->cf_node.node, &block->cf_node.node);
++      exec_node_insert_after(&before->cf_tree_order, &block->cf_tree_order);
+       block->cf_node.parent = before->cf_node.parent;
+       /* stitch_blocks() assumes that any block that ends with a jump has
+        * already been setup with the correct successors, so we need to set
+@@ -701,6 +720,7 @@ nir_cf_extract(nir_cf_list *extracted, nir_cursor begin, nir_cursor end)
+ 
+    if (nir_cursors_equal(begin, end)) {
+       exec_list_make_empty(&extracted->list);
++      exec_list_make_empty(&extracted->cf_tree_order);
+       extracted->impl = NULL; /* we shouldn't need this */
+       return begin;
+    }
+@@ -734,6 +754,7 @@ nir_cf_extract(nir_cf_list *extracted, nir_cursor begin, nir_cursor end)
+ 
+    extracted->impl = block_begin->impl;
+    exec_list_make_empty(&extracted->list);
++   exec_list_make_empty(&extracted->cf_tree_order);
+ 
+    /* Dominance and other block-related information is toast. */
+    nir_progress(true, extracted->impl, nir_metadata_none);
+@@ -753,6 +774,10 @@ nir_cf_extract(nir_cf_list *extracted, nir_cursor begin, nir_cursor end)
+       cf_node = next;
+    }
+ 
++   exec_list_remove_range(&extracted->cf_tree_order,
++                          &block_begin->cf_tree_order,
++                          &block_end->cf_tree_order);
++
+    return stitch_blocks(block_before, block_after);
+ }
+ 
+@@ -827,6 +852,8 @@ nir_cf_reinsert(nir_cf_list *cf_list, nir_cursor cursor)
+ 
+    split_block_cursor(cursor, &before, &after);
+ 
++   exec_node_insert_list_after(&before->cf_tree_order, &cf_list->cf_tree_order);
++
+    foreach_list_typed_safe(nir_cf_node, node, node, &cf_list->list) {
+       exec_node_remove(&node->node);
+       node->parent = before->cf_node.parent;
+@@ -933,12 +960,14 @@ nir_sort_unstructured_blocks(nir_function_impl *impl)
+ 
+    struct exec_list dead_blocks;
+    exec_list_move_nodes_to(&impl->body, &dead_blocks);
++   exec_list_make_empty(&impl->cf_tree_order);
+ 
+    for (uint32_t i = 0; i < count; i++) {
+       nir_block *block = blocks[i].block;
+       exec_node_remove(&block->cf_node.node);
+       block->index = i;
+       exec_list_push_tail(&impl->body, &block->cf_node.node);
++      exec_list_push_tail(&impl->cf_tree_order, &block->cf_tree_order);
+    }
+    impl->end_block->index = count;
+ 
+diff --git a/src/compiler/nir/nir_control_flow.h b/src/compiler/nir/nir_control_flow.h
+index ecc4452..0142319 100644
+--- a/src/compiler/nir/nir_control_flow.h
++++ b/src/compiler/nir/nir_control_flow.h
+@@ -132,6 +132,7 @@ nir_cf_node_insert_end(struct exec_list *list, nir_cf_node *node)
+ 
+ typedef struct {
+    struct exec_list list;
++   struct exec_list cf_tree_order;
+    nir_function_impl *impl; /* for cleaning up if the list is deleted */
+ } nir_cf_list;
+ 
+diff --git a/src/compiler/nir/nir_range_analysis.c b/src/compiler/nir/nir_range_analysis.c
+index c4c9dfd..bc52bbd 100644
+--- a/src/compiler/nir/nir_range_analysis.c
++++ b/src/compiler/nir/nir_range_analysis.c
+@@ -38,15 +38,11 @@ struct analysis_query {
+    uint32_t result_offset;
+ };
+ 
+-struct analysis_state {
+-   nir_shader *shader;
+-   void *range_ht;
+-
+-   struct util_dynarray query_stack;
+-   struct util_dynarray result_stack;
++struct analysis_state;
+ 
+-   size_t query_size;
+-   size_t result_size;
++struct analysis_ops {
++   uint8_t query_size;
++   uint8_t result_size;
+    uint32_t (*get_key)(struct analysis_query *q);
+    bool (*lookup)(void *table, uint32_t key, void *value);
+    void (*insert)(void *table, uint32_t key, const void *value);
+@@ -54,61 +50,75 @@ struct analysis_state {
+                          void *result, const void *src);
+ };
+ 
++struct analysis_state {
++   nir_shader *shader;
++   void *range_ht;
++   const struct analysis_ops *ops;
++
++   struct util_dynarray query_stack;
++   struct util_dynarray result_stack;
++};
++
+ static void *
+-push_analysis_query(struct analysis_state *state, size_t size)
++push_analysis_query(struct analysis_state *state, unsigned size)
+ {
+    struct analysis_query *q = util_dynarray_grow_bytes(&state->query_stack, 1, size);
+    q->pushed_queries = 0;
+    q->result_offset = state->result_stack.size;
+ 
+-   util_dynarray_grow_bytes_zero(&state->result_stack, 1, state->result_size);
++   /* Every completed query or cache hit writes its full result. */
++   (void)util_dynarray_grow_bytes(&state->result_stack, 1, state->ops->result_size);
+ 
+    return q;
+ }
+ 
+ /* Helper for performing range analysis without recursion. */
+-static void
+-perform_analysis(struct analysis_state *state, void *final_result)
++static ALWAYS_INLINE void
++perform_analysis(struct analysis_state *state, const struct analysis_ops *ops,
++                 void *final_result)
+ {
++   const unsigned query_size = ops->query_size;
++   const unsigned result_size = ops->result_size;
++
+    while (state->query_stack.size) {
+       struct analysis_query *cur =
+-         (struct analysis_query *)((char *)util_dynarray_end(&state->query_stack) - state->query_size);
++         (struct analysis_query *)((char *)util_dynarray_end(&state->query_stack) - query_size);
+       void *result = util_dynarray_element(&state->result_stack, char, cur->result_offset);
+ 
+-      uint32_t key = state->get_key(cur);
++      uint32_t key = ops->get_key(cur);
+       /* There might be a cycle-resolving entry for loop header phis. Ignore this when finishing
+        * them by testing pushed_queries.
+        */
+       if (cur->pushed_queries == 0 && key != UINT32_MAX &&
+-          state->lookup(state->range_ht, key, result)) {
+-         state->query_stack.size -= state->query_size;
++          ops->lookup(state->range_ht, key, result)) {
++         state->query_stack.size -= query_size;
+          continue;
+       }
+ 
+       void *src = (char *)util_dynarray_end(&state->result_stack) -
+-                  cur->pushed_queries * state->result_size;
+-      state->result_stack.size -= state->result_size * cur->pushed_queries;
++                  cur->pushed_queries * result_size;
++      state->result_stack.size -= result_size * cur->pushed_queries;
+ 
+       uint32_t prev_num_queries = state->query_stack.size;
+-      state->process_query(state, cur, result, src);
++      ops->process_query(state, cur, result, src);
+ 
+       uint32_t num_queries = state->query_stack.size;
+       if (num_queries > prev_num_queries) {
+          cur = (struct analysis_query *)util_dynarray_element(&state->query_stack, char,
+-                                                              prev_num_queries - state->query_size);
+-         cur->pushed_queries = (num_queries - prev_num_queries) / state->query_size;
++                                                              prev_num_queries - query_size);
++         cur->pushed_queries = (num_queries - prev_num_queries) / query_size;
+          continue;
+       }
+ 
+       if (key != UINT32_MAX)
+-         state->insert(state->range_ht, key, result);
++         ops->insert(state->range_ht, key, result);
+ 
+-      state->query_stack.size -= state->query_size;
++      state->query_stack.size -= query_size;
+    }
+ 
+-   assert(state->result_stack.size == state->result_size);
++   assert(state->result_stack.size == result_size);
+ 
+-   memcpy(final_result, state->result_stack.data, state->result_size);
++   memcpy(final_result, state->result_stack.data, result_size);
+    util_dynarray_fini(&state->query_stack);
+    util_dynarray_fini(&state->result_stack);
+ }
+@@ -1431,21 +1441,22 @@ nir_analyze_fp_class(nir_fp_analysis_state *fp_state, const nir_def *def)
+    struct fp_query query_alloc[64];
+    fp_class_mask result_alloc[64];
+ 
+-   struct analysis_state state;
+-   state.range_ht = fp_state;
++   static const struct analysis_ops ops = {
++      .query_size = sizeof(struct fp_query),
++      .result_size = sizeof(fp_class_mask),
++      .get_key = get_fp_key,
++      .lookup = fp_lookup,
++      .insert = fp_insert,
++      .process_query = process_fp_query,
++   };
++   struct analysis_state state = { .range_ht = fp_state, .ops = &ops };
+    util_dynarray_init_from_stack(&state.query_stack, query_alloc, sizeof(query_alloc));
+    util_dynarray_init_from_stack(&state.result_stack, result_alloc, sizeof(result_alloc));
+-   state.query_size = sizeof(struct fp_query);
+-   state.result_size = sizeof(fp_class_mask);
+-   state.get_key = &get_fp_key;
+-   state.lookup = &fp_lookup;
+-   state.insert = &fp_insert;
+-   state.process_query = &process_fp_query;
+ 
+    push_fp_query(&state, def);
+ 
+    fp_class_mask result;
+-   perform_analysis(&state, &result);
++   perform_analysis(&state, &ops, &result);
+ 
+    return result;
+ }
+@@ -1643,16 +1654,17 @@ get_phi_query(struct analysis_state *state, struct scalar_query q, void *result,
+       return;
+ 
+    if (q.head.pushed_queries) {
+-      memcpy(result, src, state->result_size);
++      const unsigned result_size = state->ops->result_size;
++      memcpy(result, src, result_size);
+       for (unsigned i = 1; i < q.head.pushed_queries; i++)
+-         combine(result, (const char *)src + (i * state->result_size), result);
++         combine(result, (const char *)src + (i * result_size), result);
+       return;
+    }
+ 
+    nir_cf_node *prev = nir_cf_node_prev(&phi->instr.block->cf_node);
+    if (!prev || prev->type == nir_cf_node_block) {
+       /* Resolve cycles by inserting safe_value into range_ht. */
+-      state->insert(state->range_ht, get_scalar_key(&q.head), safe_value);
++      state->ops->insert(state->range_ht, get_scalar_key(&q.head), safe_value);
+ 
+       struct set visited;
+       _mesa_pointer_set_init(&visited, NULL);
+@@ -1950,14 +1962,14 @@ unsigned_upper_bound_alu_supported(nir_scalar scalar)
+    case nir_op_u2u8:
+    case nir_op_u2u16:
+    case nir_op_u2u32:
+-      return nir_scalar_chase_alu_src(scalar, 0).def->bit_size <= 32;
++      return nir_src_bit_size(nir_def_as_alu(scalar.def)->src[0].src) <= 32;
+    case nir_op_fsat:
+    case nir_op_fmul:
+    case nir_op_fmul_rtz:
+    case nir_op_fmulz:
+    case nir_op_f2u32:
+    case nir_op_f2i32:
+-      return nir_scalar_chase_alu_src(scalar, 0).def->bit_size == 32;
++      return nir_src_bit_size(nir_def_as_alu(scalar.def)->src[0].src) == 32;
+    default:
+       return false;
+    }
+@@ -2004,10 +2016,26 @@ get_alu_uub(struct analysis_state *state, struct scalar_query q, uint32_t *resul
+    if (!unsigned_upper_bound_alu_supported(q.scalar))
+       return;
+ 
+-   if (op == nir_op_bit_count &&
+-       nir_scalar_chase_alu_src(q.scalar, 0).def->bit_size > 32) {
+-      *result = nir_scalar_chase_alu_src(q.scalar, 0).def->bit_size;
++   switch (op) {
++   case nir_op_fsat:
++      *result = 0x3f800000u;
+       return;
++   case nir_op_b2i8:
++   case nir_op_b2i16:
++   case nir_op_b2i32:
++      *result = 1;
++      return;
++   case nir_op_bit_count: {
++      unsigned src_bit_size =
++         nir_src_bit_size(nir_def_as_alu(q.scalar.def)->src[0].src);
++      if (src_bit_size > 32) {
++         *result = src_bit_size;
++         return;
++      }
++      break;
++   }
++   default:
++      break;
+    }
+ 
+    if (!q.head.pushed_queries) {
+@@ -2226,20 +2254,12 @@ get_alu_uub(struct analysis_state *state, struct scalar_query q, uint32_t *resul
+          memcpy(result, &max_f, 4);
+       }
+       break;
+-   case nir_op_fsat:
+-      *result = 0x3f800000u;
+-      break;
+    case nir_op_u2u1:
+    case nir_op_u2u8:
+    case nir_op_u2u16:
+    case nir_op_u2u32:
+       *result = MIN2(src[0], max);
+       break;
+-   case nir_op_b2i8:
+-   case nir_op_b2i16:
+-   case nir_op_b2i32:
+-      *result = 1;
+-      break;
+    case nir_op_msad_4x8:
+       *result = MIN2((uint64_t)src[2] + 4 * 255, UINT32_MAX);
+       break;
+@@ -2441,22 +2461,38 @@ nir_cached_unsigned_upper_bound(nir_shader *shader, nir_uub_cache *cache,
+    struct scalar_query query_alloc[16];
+    uint32_t result_alloc[16];
+ 
+-   struct analysis_state state;
+-   state.shader = shader;
+-   state.range_ht = cache->count ? (void *)cache : (void *)cache->ht;
++   static const struct analysis_ops cached_ops = {
++      .query_size = sizeof(struct scalar_query),
++      .result_size = sizeof(uint32_t),
++      .get_key = get_uub_scalar_key,
++      .lookup = uub_lookup,
++      .insert = uub_insert,
++      .process_query = process_uub_query,
++   };
++   static const struct analysis_ops ht_ops = {
++      .query_size = sizeof(struct scalar_query),
++      .result_size = sizeof(uint32_t),
++      .get_key = get_uub_scalar_key,
++      .lookup = scalar_lookup,
++      .insert = scalar_insert,
++      .process_query = process_uub_query,
++   };
++   const bool use_cache = cache->count != 0;
++   struct analysis_state state = {
++      .shader = shader,
++      .range_ht = use_cache ? (void *)cache : (void *)cache->ht,
++      .ops = use_cache ? &cached_ops : &ht_ops,
++   };
+    util_dynarray_init_from_stack(&state.query_stack, query_alloc, sizeof(query_alloc));
+    util_dynarray_init_from_stack(&state.result_stack, result_alloc, sizeof(result_alloc));
+-   state.query_size = sizeof(struct scalar_query);
+-   state.result_size = sizeof(uint32_t);
+-   state.get_key = &get_uub_scalar_key;
+-   state.lookup = cache->count ? uub_lookup : scalar_lookup;
+-   state.insert = cache->count ? uub_insert : scalar_insert;
+-   state.process_query = &process_uub_query;
+ 
+    push_scalar_query(&state, scalar);
+ 
+    uint32_t result;
+-   perform_analysis(&state, &result);
++   if (use_cache)
++      perform_analysis(&state, &cached_ops, &result);
++   else
++      perform_analysis(&state, &ht_ops, &result);
+ 
+    return result;
+ }
+@@ -3020,22 +3056,22 @@ nir_def_num_lsb_zero(struct hash_table *numlsb_ht, nir_scalar def)
+    struct scalar_query query_alloc[16];
+    uint32_t result_alloc[16];
+ 
+-   struct analysis_state state;
+-   state.shader = NULL;
+-   state.range_ht = numlsb_ht;
++   static const struct analysis_ops ops = {
++      .query_size = sizeof(struct scalar_query),
++      .result_size = sizeof(uint32_t),
++      .get_key = get_scalar_key,
++      .lookup = scalar_lookup,
++      .insert = scalar_insert,
++      .process_query = process_num_lsb_query,
++   };
++   struct analysis_state state = { .range_ht = numlsb_ht, .ops = &ops };
+    util_dynarray_init_from_stack(&state.query_stack, query_alloc, sizeof(query_alloc));
+    util_dynarray_init_from_stack(&state.result_stack, result_alloc, sizeof(result_alloc));
+-   state.query_size = sizeof(struct scalar_query);
+-   state.result_size = sizeof(uint32_t);
+-   state.get_key = &get_scalar_key;
+-   state.lookup = &scalar_lookup,
+-   state.insert = &scalar_insert,
+-   state.process_query = &process_num_lsb_query;
+ 
+    push_scalar_query(&state, nir_scalar_chase_movs(def));
+ 
+    uint32_t result;
+-   perform_analysis(&state, &result);
++   perform_analysis(&state, &ops, &result);
+ 
+    return result;
+ }
+@@ -3468,22 +3504,26 @@ nir_analyze_signed_range(nir_signed_range_state *range_state,
+ 
+    assert(scalar.def->bit_size <= 32);
+ 
+-   struct analysis_state state;
+-   state.shader = range_state->impl->function->shader;
+-   state.range_ht = range_state;
++   static const struct analysis_ops ops = {
++      .query_size = sizeof(struct scalar_query),
++      .result_size = sizeof(nir_signed_range),
++      .get_key = get_scalar_key,
++      .lookup = signed_range_lookup,
++      .insert = signed_range_insert,
++      .process_query = process_signed_range_query,
++   };
++   struct analysis_state state = {
++      .shader = range_state->impl->function->shader,
++      .range_ht = range_state,
++      .ops = &ops,
++   };
+    util_dynarray_init_from_stack(&state.query_stack, query_alloc, sizeof(query_alloc));
+    util_dynarray_init_from_stack(&state.result_stack, result_alloc, sizeof(result_alloc));
+-   state.query_size = sizeof(struct scalar_query);
+-   state.result_size = sizeof(nir_signed_range);
+-   state.get_key = &get_scalar_key;
+-   state.lookup = &signed_range_lookup,
+-   state.insert = &signed_range_insert,
+-   state.process_query = &process_signed_range_query;
+ 
+    push_scalar_query(&state, nir_scalar_chase_movs(scalar));
+ 
+    nir_signed_range result;
+-   perform_analysis(&state, &result);
++   perform_analysis(&state, &ops, &result);
+ 
+    return result;
+ }
+diff --git a/src/compiler/nir/nir_validate.c b/src/compiler/nir/nir_validate.c
+index c9dd228..61ba891 100644
+--- a/src/compiler/nir/nir_validate.c
++++ b/src/compiler/nir/nir_validate.c
+@@ -1731,6 +1731,21 @@ validate_block(nir_block *block, validate_state *state)
+          }
+       }
+    }
++
++   nir_block *expected_cf_tree_next, *expected_cf_tree_prev;
++   if (state->impl->structured) {
++      expected_cf_tree_next = nir_block_cf_tree_next_for_validation(block);
++      expected_cf_tree_prev = nir_block_cf_tree_prev_for_validation(block);
++   } else {
++      expected_cf_tree_next = (nir_block*) nir_cf_node_next(&block->cf_node);
++      expected_cf_tree_prev = (nir_block*) nir_cf_node_prev(&block->cf_node);
++   }
++   nir_block *actual_cf_tree_next
++      = exec_node_data_next(nir_block, block, cf_tree_order);
++   nir_block *actual_cf_tree_prev
++      = exec_node_data_prev(nir_block, block, cf_tree_order);
++   validate_assert(state, actual_cf_tree_next == expected_cf_tree_next);
++   validate_assert(state, actual_cf_tree_prev == expected_cf_tree_prev);
+ }
+ 
+ static void
+@@ -2406,6 +2421,8 @@ validate_function_impl(nir_function_impl *impl, validate_state *state)
+    state->impl = impl;
+    state->parent_node = &impl->cf_node;
+ 
++   exec_list_validate(&impl->cf_tree_order);
++
+    exec_list_validate(&impl->locals);
+    nir_foreach_function_temp_variable(var, impl) {
+       validate_var_decl(var, nir_var_function_temp, state);
+diff --git a/src/compiler/spirv/vtn_cfg.c b/src/compiler/spirv/vtn_cfg.c
+index 9a58eec..f92a4aa 100644
+--- a/src/compiler/spirv/vtn_cfg.c
++++ b/src/compiler/spirv/vtn_cfg.c
+@@ -621,6 +621,7 @@ vtn_new_unstructured_block(struct vtn_builder *b, struct vtn_function *func)
+ {
+    struct nir_block *n = nir_block_create(func->nir_func->impl);
+    exec_list_push_tail(&func->nir_func->impl->body, &n->cf_node.node);
++   exec_list_push_tail(&func->nir_func->impl->cf_tree_order, &n->cf_tree_order);
+    n->cf_node.parent = &func->nir_func->impl->cf_node;
+    return n;
+ }

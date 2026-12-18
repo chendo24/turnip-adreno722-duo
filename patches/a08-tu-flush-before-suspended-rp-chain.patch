@@ -1,0 +1,30 @@
+From: K11MCH1 (via Droid-Deck/Drivers)
+Subject: tu: emit pending flushes where a suspended dynamic render pass chain starts
+
+Emit pending cache flushes in tu_CmdBeginRendering() when starting a
+suspended dynamic render pass chain (suspending && !resuming), because
+tu_insert_dynamic_cmdbufs() later renders a still-suspended chain from a
+fresh internal command buffer with empty cache flush state. Prevents stale
+indirect draw arguments in vkd3d-proton split render passes (UE5 Nanite / VSM).
+
+Source:
+https://github.com/Droid-Deck/Drivers/blob/main/patches/tu/0001-tu-flush-before-suspended-render-pass-chain.patch
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index f8b75de..c527410 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -8125,6 +8125,13 @@ tu_CmdBeginRendering(VkCommandBuffer commandBuffer,
+    cmd->state.suspending = suspending;
+    cmd->state.resuming = resuming;
+ 
++   /* A chain still suspended at vkEndCommandBuffer() is rendered from a new
++    * command buffer by tu_insert_dynamic_cmdbufs(), which starts with no
++    * pending flushes, so emit the flushes of earlier barriers here.
++    */
++   if (suspending && !resuming)
++      tu_emit_cache_flush<CHIP>(cmd);
++
+    if (!resuming && cmd->device->dbg_renderpass_stomp_cs) {
+       tu_cs_emit_call(&cmd->cs, cmd->device->dbg_renderpass_stomp_cs);
+       cmd->state.dirty |= TU_CMD_DIRTY_COMPUTE_DESC_SETS;

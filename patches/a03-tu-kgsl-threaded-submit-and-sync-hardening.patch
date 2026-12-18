@@ -1,0 +1,1055 @@
+From: Brian Degenhardt <bmd@bmdhacks.com>, adapted for Turnip Duo
+Subject: tu/kgsl: opt-in threaded queue submission with full syncobj, timeline, and device-loss hardening
+
+Add opt-in KGSL threaded queue submission (driconf tu_threaded_submit, enabled
+for PCSX2/ARMSX2; runtime override TU_THREADED_SUBMIT=0|1) while keeping
+deferred submission as the global default for multi-submit Switch/3DS workloads
+(on-device A/B on Adreno 722 measured 10x lower IFPC burst stalls under
+threaded submit, vs +6% to +138% multi-submit overhead on SW2/N3DS3/T4).
+
+Includes the complete bmdhacks synchronization hardening series (active in both
+deferred and threaded modes):
+- Real VK_SYNC_WAIT_PENDING on timeline_cond (preserving timeline_waiters
+  gating) + atomic kgsl_syncobj_resolve() and kgsl_syncobj_snapshot().
+- Preserves Patch 59's bounded CLOCK_MONOTONIC wait in
+  QueueSignalReleaseImageANDROID for both DEFERRED and THREADED modes (including
+  pre-submit pending wait bounding for V4-7 never-signaled timelines).
+- Preserves binary-wait flag across merged submits (vulkan/queue).
+- Installs timeline points before signaling other sync objects of a submit,
+  runs u_trace_context_process() under submit_mutex, wakes pending and timeline
+  waiters on device loss, joins queue threads before device teardown, and
+  properly resets cached tu_kgsl_queue_submit (Patch 47) between submits.
+
+Based on bmdhacks/armsx2-turnip commits:
+feab52a689, 66e0becc30, a2569bef66, 69a3c0acf5, 73783b6670, 3b5cece793,
+200ac29f9d, 0699dc2b7c, d12f1413c4, 39dad08a75, 376744beb0
+---
+diff --git a/src/freedreno/vulkan/00-turnip-defaults.conf b/src/freedreno/vulkan/00-turnip-defaults.conf
+index 02e8efd..ff695ba 100644
+--- a/src/freedreno/vulkan/00-turnip-defaults.conf
++++ b/src/freedreno/vulkan/00-turnip-defaults.conf
+@@ -74,6 +74,11 @@
+         <engine engine_name_match="android framework">
+             <option name="tu_emulate_second_queue" value="true" />
+         </engine>
++        <engine engine_name_match="^(PCSX2|ARMSX2)">
++            <!-- PS2 emulators submit from a single GS thread that frequently
++                 hits KGSL GMU IFPC wakeups; threaded submit hides the stall. -->
++            <option name="tu_threaded_submit" value="true" />
++        </engine>
+         <engine engine_name_match="Kex Engine">
+             <!-- https://gitlab.freedesktop.org/mesa/mesa/-/issues/5437 -->
+             <!-- Older Kex Engine based games that use Vulkan like "Forsaken Remastered",
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index b68469e..1e6ec7b 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3009,6 +3009,16 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+                                "vk_device_init failed");
+    }
+ 
++   /* On KGSL, opt-in threaded queue submission (driconf tu_threaded_submit,
++    * default on for PCSX2/ARMSX2; override via TU_THREADED_SUBMIT=0|1) moves
++    * IOCTL_KGSL_GPU_COMMAND off the app thread to hide GMU IFPC wakeups while
++    * keeping lower-overhead deferred submits for multi-submit Switch/3DS apps.
++    */
++   if (is_kgsl(physical_device->instance) &&
++       debug_get_bool_option("TU_THREADED_SUBMIT",
++                             physical_device->instance->drirc.misc.threaded_submit))
++      device->vk.submit_mode = VK_QUEUE_SUBMIT_MODE_THREADED;
++
+    device->instance = physical_device->instance;
+    device->physical_device = physical_device;
+    device->device_idx = device->physical_device->device_count++;
+@@ -3536,6 +3546,18 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+    if (!device)
+       return;
+ 
++   /* A queue thread can still be in queue_submit(), which uses the trace
++    * context, autotune and other state freed below. Join the threads first;
++    * vk_queue_finish() then finds the queues in immediate mode.
++    */
++   for (unsigned i = 0; i < TU_MAX_QUEUE_FAMILIES; i++) {
++      for (int q = device->queue_count[i] - 1; q >= 0; q--) {
++         struct vk_queue *queue = &device->queues[i][q].vk;
++         if (queue->submit.mode == VK_QUEUE_SUBMIT_MODE_THREADED)
++            vk_queue_stop_submit_thread(queue);
++      }
++   }
++
+    if (device->compile_queue) {
+       util_queue_destroy(device->compile_queue);
+       free(device->compile_queue);
+diff --git a/src/freedreno/vulkan/tu_drirc_gen.py b/src/freedreno/vulkan/tu_drirc_gen.py
+index c39d95e..8677d0f 100644
+--- a/src/freedreno/vulkan/tu_drirc_gen.py
++++ b/src/freedreno/vulkan/tu_drirc_gen.py
+@@ -114,6 +114,9 @@ def declare_options():
+         B("tu_emulate_second_queue", False,
+           "Provide a second queue for applications that require it, like the Android framework",
+           c_name="emulate_second_queue"),
++        B("tu_threaded_submit", False,
++          "Submit KGSL GPU commands from the runtime queue thread to hide GMU IFPC wakeups",
++          c_name="threaded_submit"),
+ 
+         I("tu_override_graphics_shader_version", 0, 0, 255,
+           "Override graphics shader version to force recompilation when TU_BUILD_ID_OVERRIDE is enabled.",
+diff --git a/src/freedreno/vulkan/tu_knl.cc b/src/freedreno/vulkan/tu_knl.cc
+index 4e33b5e..3f60f5a 100644
+--- a/src/freedreno/vulkan/tu_knl.cc
++++ b/src/freedreno/vulkan/tu_knl.cc
+@@ -382,6 +382,15 @@ tu_queue_submit(struct tu_queue *queue, void *submit,
+                                                      u_trace_submission_data);
+ }
+ 
++void
++tu_queue_resolve_signals(struct tu_queue *queue, void *submit,
++                         struct vk_queue_submit *vk_submit)
++{
++   const struct tu_knl *knl = queue->device->instance->knl;
++   if (knl->queue_resolve_signals)
++      knl->queue_resolve_signals(queue, submit, vk_submit);
++}
++
+ /**
+  * Enumeration entrypoint specific to non-drm devices (ie. kgsl)
+  */
+diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
+index 02f4f4a..15e2e82 100644
+--- a/src/freedreno/vulkan/tu_knl.h
++++ b/src/freedreno/vulkan/tu_knl.h
+@@ -189,6 +189,11 @@ struct tu_knl {
+                             struct vk_sync_wait *waits, uint32_t wait_count,
+                             struct vk_sync_signal *signals, uint32_t signal_count,
+                             struct tu_u_trace_submission_data *u_trace_submission_data);
++   /* Optional: signal the sync objects of a successful queue_submit and
++    * install its time points. Called under submit_mutex, after u_trace flush.
++    */
++   void (*queue_resolve_signals)(struct tu_queue *queue, void *_submit,
++                                 struct vk_queue_submit *vk_submit);
+    VkResult (*queue_wait_fence)(struct tu_queue *queue, uint32_t fence,
+                                 uint64_t timeout_ns);
+    VkResult (*sparse_vma_init)(struct tu_device *dev,
+@@ -383,6 +388,10 @@ tu_queue_submit(struct tu_queue *queue, void *submit,
+                 struct vk_sync_signal *signals, uint32_t signal_count,
+                 struct tu_u_trace_submission_data *u_trace_submission_data);
+ 
++void
++tu_queue_resolve_signals(struct tu_queue *queue, void *submit,
++                         struct vk_queue_submit *vk_submit);
++
+ VkResult
+ tu_queue_wait_fence(struct tu_queue *queue, uint32_t fence,
+                     uint64_t timeout_ns);
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index fea1a14..2375273 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -1212,7 +1212,11 @@ enum kgsl_syncobj_state {
+ struct kgsl_syncobj
+ {
+    struct vk_object_base base;
+-   enum kgsl_syncobj_state state;
++
++   /* enum kgsl_syncobj_state. Read/written atomically in threaded submit
++    * mode; see kgsl_syncobj_resolve().
++    */
++   int state;
+ 
+    struct tu_queue *queue;
+    uint32_t timestamp;
+@@ -1238,7 +1242,7 @@ kgsl_syncobj_reset(struct kgsl_syncobj *s)
+       assert(ret == 0);
+    }
+ 
+-   s->state = KGSL_SYNCOBJ_STATE_UNSIGNALED;
++   p_atomic_set(&s->state, KGSL_SYNCOBJ_STATE_UNSIGNALED);
+    s->timestamp = UINT32_MAX;
+    s->fd = -1;
+ }
+@@ -1261,6 +1265,34 @@ kgsl_sync_error(struct tu_device *device, const char *operation, int error)
+    return vk_errorf(device, result, "KGSL %s failed: %s", operation, strerror(error));
+ }
+ 
++static void
++kgsl_syncobj_resolve(struct kgsl_syncobj *s, const struct kgsl_syncobj *payload)
++{
++   kgsl_syncobj_reset(s);
++   s->queue = payload->queue;
++   s->timestamp = payload->timestamp;
++   s->fd = payload->fd;
++   p_atomic_set(&s->state, payload->state);
++}
++
++static struct kgsl_syncobj
++kgsl_syncobj_snapshot(const struct kgsl_syncobj *s)
++{
++   struct kgsl_syncobj copy;
++   kgsl_syncobj_init(&copy, false);
++   copy.queue = NULL;
++
++   const int state = p_atomic_read(&s->state);
++   if (state != KGSL_SYNCOBJ_STATE_UNSIGNALED) {
++      copy.queue = s->queue;
++      copy.timestamp = s->timestamp;
++      copy.fd = s->fd;
++      copy.state = state;
++   }
++
++   return copy;
++}
++
+ static VkResult
+ kgsl_syncobj_dup(struct tu_device *device, const struct kgsl_syncobj *s, struct kgsl_syncobj *out)
+ {
+@@ -1358,6 +1390,19 @@ kgsl_timestamp_error(
+                     operation, context_id, timestamp, error, strerror(error));
+ }
+ 
++/* Wakes threads sleeping in kgsl_syncobj_wait_pending() after a device loss
++ * raised outside the queue thread. Does not take submit_mutex to avoid lock
++ * inversion with timeline mutexes; waiters wake once a second as fallback.
++ */
++static VkResult
++kgsl_wake_on_device_lost(struct tu_device *device, VkResult result)
++{
++   if (result == VK_ERROR_DEVICE_LOST)
++      u_cnd_monotonic_broadcast(&device->timeline_cond);
++
++   return result;
++}
++
+ static VkResult
+ kgsl_poll_timestamp(struct tu_device *device, unsigned int context_id, unsigned int timestamp)
+ {
+@@ -1409,47 +1454,78 @@ kgsl_queue_wait_fence(struct tu_queue *queue, uint32_t fence,
+    return wait_timestamp_safe(queue->device, queue->msm_queue_id, fence, abs_timeout_ns);
+ }
+ 
++static uint32_t
++kgsl_syncobj_count_resolved(struct kgsl_syncobj *const *syncobjs, uint32_t count)
++{
++   uint32_t resolved = 0;
++   for (uint32_t i = 0; i < count; i++) {
++      if (p_atomic_read(&syncobjs[i]->state) != KGSL_SYNCOBJ_STATE_UNSIGNALED)
++         resolved++;
++   }
++   return resolved;
++}
++
+ static VkResult
+-kgsl_syncobj_wait(struct tu_device *device,
+-                  struct kgsl_syncobj *s,
+-                  uint64_t abs_timeout_ns)
++kgsl_syncobj_wait_pending(struct tu_device *device,
++                          struct kgsl_syncobj *const *syncobjs,
++                          uint32_t count,
++                          bool wait_any,
++                          uint64_t abs_timeout_ns)
+ {
+-   if (s->state == KGSL_SYNCOBJ_STATE_UNSIGNALED) {
+-      /* If this syncobj is unsignaled we need to wait for it to resolve to a
+-       * valid syncobj prior to letting the rest of the wait continue, this
+-       * avoids needing kernel support for wait-before-signal semantics.
+-       */
++   const uint32_t needed = wait_any ? MIN2(count, 1) : count;
+ 
+-      if (abs_timeout_ns == 0)
+-         return VK_TIMEOUT; // If this is a simple poll then we can return early
+-
+-      mtx_lock(&device->submit_mutex);
+-      struct timespec abstime;
+-      timespec_from_nsec(&abstime, abs_timeout_ns);
+-
+-      device->timeline_waiters++;
+-      while (s->state == KGSL_SYNCOBJ_STATE_UNSIGNALED) {
+-         int ret;
+-         if (abs_timeout_ns == UINT64_MAX) {
+-            ret = u_cnd_monotonic_wait(&device->timeline_cond,
+-                                       &device->submit_mutex);
+-         } else {
+-            ret = u_cnd_monotonic_timedwait(&device->timeline_cond,
+-                                            &device->submit_mutex, &abstime);
+-         }
+-         if (ret != thrd_success) {
+-            device->timeline_waiters--;
+-            mtx_unlock(&device->submit_mutex);
+-            if (ret == thrd_timedout)
+-               return VK_TIMEOUT;
++   if (kgsl_syncobj_count_resolved(syncobjs, count) >= needed)
++      return VK_SUCCESS;
+ 
+-            return vk_errorf(device, VK_ERROR_UNKNOWN, "KGSL pending sync wait failed: %d", ret);
+-         }
++   if (abs_timeout_ns == 0)
++      return VK_TIMEOUT;
++
++   VkResult result = VK_SUCCESS;
++   mtx_lock(&device->submit_mutex);
++   device->timeline_waiters++;
++   while (kgsl_syncobj_count_resolved(syncobjs, count) < needed) {
++      if (vk_device_is_lost(&device->vk)) {
++         result = VK_ERROR_DEVICE_LOST;
++         break;
+       }
+-      device->timeline_waiters--;
+ 
+-      mtx_unlock(&device->submit_mutex);
++      /* kgsl_wake_on_device_lost() does not take submit_mutex; wake at 1s. */
++      const uint64_t wake_ns =
++         MIN2(abs_timeout_ns, os_time_get_absolute_timeout(1000000000));
++      struct timespec wake;
++      timespec_from_nsec(&wake, wake_ns);
++
++      int ret = u_cnd_monotonic_timedwait(&device->timeline_cond,
++                                          &device->submit_mutex, &wake);
++      if (ret == thrd_timedout) {
++         if (wake_ns != abs_timeout_ns)
++            continue;
++         result = VK_TIMEOUT;
++         break;
++      }
++      if (ret != thrd_success) {
++         result = vk_errorf(device, VK_ERROR_UNKNOWN, "KGSL pending sync wait failed: %d", ret);
++         break;
++      }
+    }
++   device->timeline_waiters--;
++   mtx_unlock(&device->submit_mutex);
++
++   return result;
++}
++
++static VkResult
++kgsl_syncobj_wait(struct tu_device *device,
++                  struct kgsl_syncobj *sync,
++                  uint64_t abs_timeout_ns)
++{
++   VkResult result =
++      kgsl_syncobj_wait_pending(device, &sync, 1, false, abs_timeout_ns);
++   if (result != VK_SUCCESS)
++      return result;
++
++   const struct kgsl_syncobj snapshot = kgsl_syncobj_snapshot(sync);
++   const struct kgsl_syncobj *s = &snapshot;
+ 
+    switch (s->state) {
+    case KGSL_SYNCOBJ_STATE_SIGNALED:
+@@ -1459,7 +1535,9 @@ kgsl_syncobj_wait(struct tu_device *device,
+       return VK_TIMEOUT;
+ 
+    case KGSL_SYNCOBJ_STATE_TS: {
+-      return wait_timestamp_safe(device, s->queue->msm_queue_id, s->timestamp, abs_timeout_ns);
++      return kgsl_wake_on_device_lost(
++         device, wait_timestamp_safe(device, s->queue->msm_queue_id,
++                                     s->timestamp, abs_timeout_ns));
+    }
+ 
+    case KGSL_SYNCOBJ_STATE_FD: {
+@@ -1485,8 +1563,9 @@ kgsl_syncobj_wait(struct tu_device *device,
+    for (uint32_t i = 0; i < count && (sync = syncobjs[i]); i++)                                                        \
+       if (sync->state == filter)
+ 
++/* Waits for one of `syncobjs` to signal. None of them is UNSIGNALED. */
+ static VkResult
+-kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, uint32_t count, uint64_t abs_timeout_ns)
++kgsl_syncobj_wait_any_resolved(struct tu_device* device, struct kgsl_syncobj **syncobjs, uint32_t count, uint64_t abs_timeout_ns)
+ {
+    if (count == 0)
+       return VK_TIMEOUT;
+@@ -1573,7 +1652,10 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs,
+    }
+ 
+    if (!use_poll) {
+-      result = wait_timestamp_safe(device, queue->msm_queue_id, lowest_timestamp, MIN2(abs_timeout_ns, INT64_MAX));
++      result = kgsl_wake_on_device_lost(
++         device, wait_timestamp_safe(device, queue->msm_queue_id,
++                                     lowest_timestamp,
++                                     MIN2(abs_timeout_ns, INT64_MAX)));
+    } else {
+       int ret, i;
+ 
+@@ -1614,6 +1696,46 @@ finish:
+    return result;
+ }
+ 
++static VkResult
++kgsl_syncobj_wait_any(struct tu_device *device,
++                      struct kgsl_syncobj **syncobjs,
++                      uint32_t count,
++                      uint64_t abs_timeout_ns)
++{
++   if (count == 0)
++      return VK_TIMEOUT;
++   else if (count == 1)
++      return kgsl_syncobj_wait(device, syncobjs[0], abs_timeout_ns);
++
++   struct kgsl_syncobj snapshots[count];
++   struct kgsl_syncobj *resolved[count];
++
++   while (true) {
++      VkResult result = kgsl_syncobj_wait_pending(device, syncobjs, count,
++                                                  true, abs_timeout_ns);
++      if (result != VK_SUCCESS)
++         return result;
++
++      uint32_t resolved_count = 0;
++      for (uint32_t i = 0; i < count; i++) {
++         snapshots[resolved_count] = kgsl_syncobj_snapshot(syncobjs[i]);
++         if (snapshots[resolved_count].state != KGSL_SYNCOBJ_STATE_UNSIGNALED) {
++            resolved[resolved_count] = &snapshots[resolved_count];
++            resolved_count++;
++         }
++      }
++
++      uint64_t slice_ns = abs_timeout_ns;
++      if (resolved_count < count)
++         slice_ns = MIN2(slice_ns, os_time_get_absolute_timeout(1000000));
++
++      result = kgsl_syncobj_wait_any_resolved(device, resolved,
++                                              resolved_count, slice_ns);
++      if (result != VK_TIMEOUT || slice_ns == abs_timeout_ns)
++         return result;
++   }
++}
++
+ static VkResult
+ kgsl_syncobj_export(struct tu_device *device, struct kgsl_syncobj *s, int *pFd)
+ {
+@@ -1653,10 +1775,10 @@ kgsl_syncobj_import(struct kgsl_syncobj *s, int fd)
+ {
+    kgsl_syncobj_reset(s);
+    if (fd >= 0) {
+-      s->state = KGSL_SYNCOBJ_STATE_FD;
+       s->fd = fd;
++      p_atomic_set(&s->state, KGSL_SYNCOBJ_STATE_FD);
+    } else {
+-      s->state = KGSL_SYNCOBJ_STATE_SIGNALED;
++      p_atomic_set(&s->state, KGSL_SYNCOBJ_STATE_SIGNALED);
+    }
+ 
+    return VK_SUCCESS;
+@@ -1792,11 +1914,14 @@ vk_kgsl_sync_wait(struct vk_device *_device,
+ {
+    struct tu_device *device = container_of(_device, struct tu_device, vk);
+    struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
++   struct kgsl_syncobj *syncobj = &s->syncobj;
+ 
+-   if (wait_flags & VK_SYNC_WAIT_PENDING)
+-      return VK_SUCCESS;
++   if (wait_flags & VK_SYNC_WAIT_PENDING) {
++      return kgsl_syncobj_wait_pending(device, &syncobj, 1, false,
++                                       abs_timeout_ns);
++   }
+ 
+-   return kgsl_syncobj_wait(device, &s->syncobj, abs_timeout_ns);
++   return kgsl_syncobj_wait(device, syncobj, abs_timeout_ns);
+ }
+ 
+ static VkResult
+@@ -1808,25 +1933,25 @@ vk_kgsl_sync_wait_many(struct vk_device *_device,
+ {
+    struct tu_device *device = container_of(_device, struct tu_device, vk);
+ 
+-   if (wait_flags & VK_SYNC_WAIT_PENDING)
+-      return VK_SUCCESS;
++   struct kgsl_syncobj *syncobjs[wait_count];
++   for (uint32_t i = 0; i < wait_count; i++) {
++      syncobjs[i] =
++         &container_of(waits[i].sync, struct vk_kgsl_syncobj, vk)->syncobj;
++   }
+ 
+-   if (wait_flags & VK_SYNC_WAIT_ANY) {
+-      struct kgsl_syncobj *syncobjs[wait_count];
+-      for (uint32_t i = 0; i < wait_count; i++) {
+-         syncobjs[i] =
+-            &container_of(waits[i].sync, struct vk_kgsl_syncobj, vk)->syncobj;
+-      }
++   if (wait_flags & VK_SYNC_WAIT_PENDING) {
++      return kgsl_syncobj_wait_pending(device, syncobjs, wait_count,
++                                       wait_flags & VK_SYNC_WAIT_ANY,
++                                       abs_timeout_ns);
++   }
+ 
++   if (wait_flags & VK_SYNC_WAIT_ANY) {
+       return kgsl_syncobj_wait_any(device, syncobjs, wait_count,
+                                    abs_timeout_ns);
+    } else {
+       for (uint32_t i = 0; i < wait_count; i++) {
+-         struct vk_kgsl_syncobj *s =
+-            container_of(waits[i].sync, struct vk_kgsl_syncobj, vk);
+-
+          VkResult result =
+-            kgsl_syncobj_wait(device, &s->syncobj, abs_timeout_ns);
++            kgsl_syncobj_wait(device, syncobjs[i], abs_timeout_ns);
+          if (result != VK_SUCCESS)
+             return result;
+       }
+@@ -1887,16 +2012,25 @@ struct tu_kgsl_queue_submit {
+    struct util_dynarray bind_cmds;
+    struct tu_sparse_vma *cur_vma;
+    unsigned cur_vma_range_start;
++
++   /* Set when the submit succeeded: what kgsl_queue_resolve_signals() gives
++    * the signal sync objects. For an FD payload signal_fds holds one per signal.
++    */
++   struct kgsl_syncobj signal_payload;
++   struct util_dynarray signal_fds;
+ };
+ 
+ static void
+ kgsl_submit_destroy(struct tu_device *device,
+                     struct tu_kgsl_queue_submit *submit)
+ {
++   util_dynarray_foreach (&submit->signal_fds, int, fd)
++      close(*fd);
+    util_dynarray_fini(&submit->commands);
+    util_dynarray_fini(&submit->cmd_boundaries);
+    util_dynarray_fini(&submit->ranges);
+    util_dynarray_fini(&submit->bind_cmds);
++   util_dynarray_fini(&submit->signal_fds);
+    vk_free(&device->vk.alloc, submit);
+ }
+ 
+@@ -1919,6 +2053,14 @@ kgsl_submit_finish(struct tu_device *device,
+    struct tu_kgsl_queue_submit *submit =
+       static_cast<struct tu_kgsl_queue_submit *>(_submit);
+ 
++   /* Left over only when the submit failed before resolve_signals. */
++   util_dynarray_foreach (&submit->signal_fds, int, fd)
++      close(*fd);
++   util_dynarray_clear(&submit->signal_fds);
++   if (unlikely(submit->signal_fds.capacity > 4u * 1024u))
++      util_dynarray_fini(&submit->signal_fds);
++   kgsl_syncobj_init(&submit->signal_payload, false);
++
+    util_dynarray_clear(&submit->commands);
+    util_dynarray_clear(&submit->cmd_boundaries);
+    util_dynarray_clear(&submit->ranges);
+@@ -2095,38 +2237,24 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
+       assert(wait_sync.state !=
+              KGSL_SYNCOBJ_STATE_UNSIGNALED); // Would wait forever
+ 
+-      if (signal_count == 1) {
+-         /* Move instead of duplicating the syncobj, as we don't need to
+-          * keep the original one around.
+-          */
+-         struct kgsl_syncobj *signal_sync =
+-            &container_of(signals[0].sync, struct vk_kgsl_syncobj, vk)
+-                ->syncobj;
+-
+-         kgsl_syncobj_reset(signal_sync);
+-         *signal_sync = wait_sync;
+-      } else {
+-         struct kgsl_syncobj copies[signal_count];
++      if (wait_sync.state == KGSL_SYNCOBJ_STATE_FD) {
++         /* The last signal takes the original, the others a duplicate. */
+          for (uint32_t i = 0; i < signal_count; i++) {
+-            result = kgsl_syncobj_dup(queue->device, &wait_sync, &copies[i]);
+-            if (result != VK_SUCCESS) {
+-               for (uint32_t j = 0; j < i; j++)
+-                  kgsl_syncobj_destroy(&copies[j]);
+-               kgsl_syncobj_destroy(&wait_sync);
+-               return result;
++            int fd = wait_sync.fd;
++            if (i + 1 < signal_count) {
++               fd = os_dupfd_cloexec(wait_sync.fd);
++               if (fd < 0) {
++                  result = kgsl_sync_error(queue->device, "sync FD duplication", errno);
++                  kgsl_syncobj_destroy(&wait_sync);
++                  return result;
++               }
+             }
++            util_dynarray_append(&submit->signal_fds, fd);
+          }
+-         for (uint32_t i = 0; i < signal_count; i++) {
+-            struct kgsl_syncobj *signal_sync =
+-               &container_of(signals[i].sync, struct vk_kgsl_syncobj, vk)
+-                   ->syncobj;
+-            kgsl_syncobj_reset(signal_sync);
+-            *signal_sync = copies[i];
+-         }
+-         kgsl_syncobj_destroy(&wait_sync);
++         if (signal_count == 0)
++            close(wait_sync.fd);
+       }
+-
+-      kgsl_syncobj_destroy(&last_submit_sync);
++      submit->signal_payload = wait_sync;
+ 
+       return VK_SUCCESS;
+    }
+@@ -2365,16 +2493,12 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
+ 
+    p_atomic_set(&queue->fence, timestamp);
+ 
+-   for (uint32_t i = 0; i < signal_count; i++) {
+-      struct kgsl_syncobj *signal_sync =
+-         &container_of(signals[i].sync, struct vk_kgsl_syncobj, vk)
+-             ->syncobj;
+-
+-      kgsl_syncobj_reset(signal_sync);
+-      signal_sync->state = KGSL_SYNCOBJ_STATE_TS;
+-      signal_sync->queue = queue;
+-      signal_sync->timestamp = timestamp;
+-   }
++   submit->signal_payload = (struct kgsl_syncobj) {
++      .state = KGSL_SYNCOBJ_STATE_TS,
++      .queue = queue,
++      .timestamp = timestamp,
++      .fd = -1,
++   };
+ 
+ fail_submit:
+    if (result != VK_SUCCESS && u_trace_submission_data && !profiling_submitted) {
+@@ -2388,6 +2512,43 @@ fail_submit:
+    return result;
+ }
+ 
++static void
++kgsl_resolve_signal(struct tu_kgsl_queue_submit *submit,
++                    struct vk_queue_submit *vk_submit, uint32_t i)
++{
++   struct kgsl_syncobj payload = submit->signal_payload;
++   if (payload.state == KGSL_SYNCOBJ_STATE_FD)
++      payload.fd = *util_dynarray_element(&submit->signal_fds, int, i);
++
++   kgsl_syncobj_resolve(&container_of(vk_submit->signals[i].sync,
++                                      struct vk_kgsl_syncobj, vk)->syncobj,
++                        &payload);
++}
++
++static void
++kgsl_queue_resolve_signals(struct tu_queue *queue, void *_submit,
++                           struct vk_queue_submit *vk_submit)
++{
++   struct tu_kgsl_queue_submit *submit =
++      static_cast<struct tu_kgsl_queue_submit *>(_submit);
++
++   bool is_point[vk_submit->signal_count + 1];
++   for (uint32_t i = 0; i < vk_submit->signal_count; i++) {
++      is_point[i] = vk_queue_submit_signals_point(vk_submit, i);
++      if (is_point[i])
++         kgsl_resolve_signal(submit, vk_submit, i);
++   }
++
++   vk_queue_submit_install_points(&queue->vk, vk_submit);
++
++   for (uint32_t i = 0; i < vk_submit->signal_count; i++) {
++      if (!is_point[i])
++         kgsl_resolve_signal(submit, vk_submit, i);
++   }
++
++   util_dynarray_clear(&submit->signal_fds);
++}
++
+ static int
+ kgsl_read_calibrated_ts(int fd, uint64_t *ts)
+ {
+@@ -2535,12 +2696,16 @@ kgsl_device_check_status(struct tu_device *device)
+          uint32_t value = device->queues[i][q].msm_queue_id;
+          VkResult status = get_kgsl_prop(device->fd, KGSL_PROP_GPU_RESET_STAT,
+                                        &value, sizeof(value));
+-         if (status != VK_SUCCESS)
+-            return vk_device_set_lost(&device->vk, "Failed to get GPU reset status");
++         if (status != VK_SUCCESS) {
++            return kgsl_wake_on_device_lost(
++               device, vk_device_set_lost(&device->vk,
++                                          "Failed to get GPU reset status"));
++         }
+ 
+          if (value != KGSL_CTX_STAT_NO_ERROR &&
+             value != KGSL_CTX_STAT_INNOCENT_CONTEXT_RESET_EXT) {
+-            return vk_device_set_lost(&device->vk, "GPU faulted or hung");
++            return kgsl_wake_on_device_lost(
++               device, vk_device_set_lost(&device->vk, "GPU faulted or hung"));
+          }
+       }
+    }
+@@ -2653,6 +2818,7 @@ static const struct tu_knl kgsl_knl_funcs = {
+       .submit_mark_boundary = kgsl_submit_mark_boundary,
+       .submit_add_bind = kgsl_submit_add_bind,
+       .queue_submit = kgsl_queue_submit,
++      .queue_resolve_signals = kgsl_queue_resolve_signals,
+       .queue_wait_fence = kgsl_queue_wait_fence,
+       .sparse_vma_init = kgsl_sparse_vma_init,
+       .sparse_vma_finish = kgsl_sparse_vma_finish,
+diff --git a/src/freedreno/vulkan/tu_queue.cc b/src/freedreno/vulkan/tu_queue.cc
+index 53d860e..aec9a43 100644
+--- a/src/freedreno/vulkan/tu_queue.cc
++++ b/src/freedreno/vulkan/tu_queue.cc
+@@ -354,6 +354,24 @@ resolve_cb_control_patchpoints(struct tu_queue *queue,
+    return VK_SUCCESS;
+ }
+ 
++/* Leaves submit_mutex at the end of a submit and wakes threads waiting on
++ * timeline_cond for a sync object of this submit to be resolved.
++ */
++static void
++queue_submit_unlock(struct tu_queue *queue, VkResult result)
++{
++   struct tu_device *device = queue->device;
++
++   if (result != VK_SUCCESS &&
++       device->vk.submit_mode == VK_QUEUE_SUBMIT_MODE_THREADED)
++      vk_queue_set_lost(&queue->vk, "queue submit failed: %d", result);
++
++   const bool wake_waiters = device->timeline_waiters > 0;
++   mtx_unlock(&device->submit_mutex);
++   if (unlikely(wake_waiters))
++      u_cnd_monotonic_broadcast(&device->timeline_cond);
++}
++
+ static VkResult
+ queue_submit_sparse(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+ {
+@@ -363,8 +381,10 @@ queue_submit_sparse(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+    mtx_lock(&device->submit_mutex);
+ 
+    void *submit = tu_submit_create(device);
+-   if (!submit)
++   if (!submit) {
++      queue_submit_unlock(queue, VK_ERROR_OUT_OF_HOST_MEMORY);
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
+ 
+    for (uint32_t i = 0; i < vk_submit->buffer_bind_count; i++) {
+       const VkSparseBufferMemoryBindInfo *bind = &vk_submit->buffer_binds[i];
+@@ -412,20 +432,13 @@ queue_submit_sparse(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+                       vk_submit->signals, vk_submit->signal_count,
+                       NULL);
+ 
+-   if (result != VK_SUCCESS) {
+-      mtx_unlock(&device->submit_mutex);
+-      goto out;
++   if (result == VK_SUCCESS) {
++      device->submit_count++;
++      tu_queue_resolve_signals(queue, submit, vk_submit);
+    }
+ 
+-   device->submit_count++;
+-   {
+-      const bool wake_waiters = device->timeline_waiters > 0;
+-      mtx_unlock(&device->submit_mutex);
+-      if (unlikely(wake_waiters))
+-         u_cnd_monotonic_broadcast(&queue->device->timeline_cond);
+-   }
++   queue_submit_unlock(queue, result);
+ 
+-out:
+    tu_submit_finish(device, submit);
+ 
+    return result;
+@@ -462,8 +475,10 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+ 
+    VkResult result =
+       tu_insert_dynamic_cmdbufs(device, &cmd_buffers, &cmdbuf_count);
+-   if (result != VK_SUCCESS)
++   if (result != VK_SUCCESS) {
++      queue_submit_unlock(queue, result);
+       return result;
++   }
+ 
+    bool has_trace_points = false;
+    static_assert(offsetof(struct tu_cmd_buffer, vk) == 0,
+@@ -476,19 +491,26 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+    struct tu_u_trace_submission_data *u_trace_submission_data = NULL;
+ 
+    void *submit = tu_submit_create(device);
+-   if (!submit)
++   if (!submit) {
++      result = VK_ERROR_OUT_OF_HOST_MEMORY;
++      queue_submit_unlock(queue, result);
+       goto fail_create_submit;
++   }
+ 
+    result = resolve_vis_stream_patchpoints(queue, submit, &dump_cmds,
+                                            cmd_buffers, cmdbuf_count);
+-   if (result != VK_SUCCESS)
++   if (result != VK_SUCCESS) {
++      queue_submit_unlock(queue, result);
+       goto out;
++   }
+ 
+    result = resolve_cb_control_patchpoints(queue, submit, &dump_cmds,
+                                            cmd_buffers, cmdbuf_count);
+ 
+-   if (result != VK_SUCCESS)
++   if (result != VK_SUCCESS) {
++      queue_submit_unlock(queue, result);
+       goto out;
++   }
+ 
+    if (has_trace_points) {
+       tu_u_trace_submission_data_create(
+@@ -593,7 +615,7 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+                       u_trace_submission_data);
+ 
+    if (result != VK_SUCCESS) {
+-      mtx_unlock(&device->submit_mutex);
++      queue_submit_unlock(queue, result);
+       goto out;
+    }
+ 
+@@ -621,15 +643,14 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+    }
+ 
+    device->submit_count++;
+-   {
+-      const bool wake_waiters = device->timeline_waiters > 0;
+-      mtx_unlock(&device->submit_mutex);
+-      if (unlikely(wake_waiters))
+-         u_cnd_monotonic_broadcast(&queue->device->timeline_cond);
+-   }
+ 
++   tu_queue_resolve_signals(queue, submit, vk_submit);
++
++   /* Walks and empties the list u_trace_flush() above appends to. */
+    u_trace_context_process(&device->trace_context, false);
+ 
++   queue_submit_unlock(queue, VK_SUCCESS);
++
+ out:
+    tu_submit_finish(device, submit);
+ 
+diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
+index f692ff3..83bb3ac 100644
+--- a/src/vulkan/runtime/vk_android.c
++++ b/src/vulkan/runtime/vk_android.c
+@@ -35,6 +35,7 @@
+ #include "vk_physical_device.h"
+ #include "vk_queue.h"
+ #include "vk_semaphore.h"
++#include "vk_sync.h"
+ #include "vk_util.h"
+ 
+ #include "c11/threads.h"
+@@ -593,6 +594,62 @@ vk_common_QueueSignalReleaseImageANDROID(VkQueue _queue,
+    if (result != VK_SUCCESS)
+       return result;
+ 
++   const int64_t wait_ms = debug_get_option_anb_deferred_wait_ms();
++   int64_t start_ns = 0;
++   const uint64_t budget_ns = wait_ms > 0 ? (uint64_t)wait_ms * 1000000ull : 0ull;
++   bool logged_slow = false;
++
++   /* In VK_QUEUE_SUBMIT_MODE_THREADED, QueueSubmit2() moves permanent binary
++    * wait semaphores to temporaries via vk_sync_wait(..., WAIT_PENDING,
++    * UINT64_MAX), which would block unboundedly if a wait semaphore is held
++    * behind an unsignaled timeline (wait-before-signal, audit V4-7). Bound
++    * that pending wait here first with the same CLOCK_MONOTONIC budget.
++    */
++   if (device->submit_mode == VK_QUEUE_SUBMIT_MODE_THREADED &&
++       device->copy_sync_payloads == NULL && wait_ms > 0) {
++      for (uint32_t i = 0; i < waitSemaphoreCount; i++) {
++         struct vk_semaphore *wsem = vk_semaphore_from_handle(pWaitSemaphores[i]);
++         struct vk_sync *wsync = vk_semaphore_get_active_sync(wsem);
++         result = vk_sync_wait(device, wsync, 0, VK_SYNC_WAIT_PENDING, 0);
++         if (result == VK_SUCCESS)
++            continue;
++         if (result != VK_TIMEOUT) {
++            *pNativeFenceFd = -1;
++            return result;
++         }
++         if (start_ns == 0)
++            start_ns = os_time_get_nano();
++         for (;;) {
++            int64_t now_ns = os_time_get_nano();
++            uint64_t elapsed_ns = now_ns > start_ns ? (uint64_t)(now_ns - start_ns) : 0ull;
++            if (elapsed_ns >= budget_ns) {
++               mesa_loge("QueueSignalReleaseImageANDROID: threaded wait semaphore "
++                         "still held back after %lld ms bound; falling back to "
++                         "fence_fd=-1 (VK_SUCCESS)", (long long)wait_ms);
++               *pNativeFenceFd = -1;
++               return VK_SUCCESS;
++            }
++            uint64_t rem_ns = budget_ns - elapsed_ns;
++            uint64_t chunk_ns = MIN2(rem_ns, 50ull * 1000000ull);
++            result = vk_sync_wait(device, wsync, 0, VK_SYNC_WAIT_PENDING,
++                                  os_time_get_absolute_timeout(chunk_ns));
++            if (result == VK_SUCCESS)
++               break;
++            if (result == VK_TIMEOUT) {
++               if (!logged_slow) {
++                  mesa_logw("QueueSignalReleaseImageANDROID: release wait held "
++                            "back by a wait-before-signal; waiting up to %lld ms",
++                            (long long)wait_ms);
++                  logged_slow = true;
++               }
++               continue;
++            }
++            *pNativeFenceFd = -1;
++            return result;
++         }
++      }
++   }
++
+    STACK_ARRAY(VkSemaphoreSubmitInfo, wait_infos, waitSemaphoreCount);
+    for (uint32_t i = 0; i < waitSemaphoreCount; i++) {
+       wait_infos[i] = (VkSemaphoreSubmitInfo){
+@@ -639,14 +696,13 @@ vk_common_QueueSignalReleaseImageANDROID(VkQueue _queue,
+     * the bound expires, log once loudly, set *pNativeFenceFd = -1, and return
+     * VK_SUCCESS (upstream soft fallback; never return VK_TIMEOUT).
+     */
+-   const int64_t wait_ms = debug_get_option_anb_deferred_wait_ms();
+-   if (device->submit_mode == VK_QUEUE_SUBMIT_MODE_DEFERRED && wait_ms > 0) {
++   if ((device->submit_mode == VK_QUEUE_SUBMIT_MODE_DEFERRED ||
++        device->submit_mode == VK_QUEUE_SUBMIT_MODE_THREADED) && wait_ms > 0) {
+       struct vk_semaphore *anb_semaphore =
+          vk_semaphore_from_handle(queue->anb_semaphore);
+       const struct vk_sync *sync = vk_semaphore_get_active_sync(anb_semaphore);
+-      const int64_t start_ns = os_time_get_nano();
+-      const uint64_t budget_ns = (uint64_t)wait_ms * 1000000ull;
+-      bool logged_slow = false;
++      if (start_ns == 0)
++         start_ns = os_time_get_nano();
+       for (;;) {
+          int64_t now_ns = os_time_get_nano();
+          uint64_t elapsed_ns = now_ns > start_ns ? (uint64_t)(now_ns - start_ns) : 0ull;
+diff --git a/src/vulkan/runtime/vk_queue.c b/src/vulkan/runtime/vk_queue.c
+index 375eace..f8afcee 100644
+--- a/src/vulkan/runtime/vk_queue.c
++++ b/src/vulkan/runtime/vk_queue.c
+@@ -553,7 +553,8 @@ vk_queue_submits_merge(struct vk_queue *queue,
+           first->_image_bind_entry_count + second->_image_bind_entry_count);
+ 
+    merged->_has_binary_permanent_semaphore_wait =
+-      first->_has_binary_permanent_semaphore_wait;
++      first->_has_binary_permanent_semaphore_wait ||
++      second->_has_binary_permanent_semaphore_wait;
+ 
+    typed_memcpy(merged->_wait_temps, first->_wait_temps, first->wait_count);
+    typed_memcpy(&merged->_wait_temps[first->wait_count], second->_wait_temps, second->wait_count);
+@@ -611,6 +612,25 @@ vk_queue_drain(struct vk_queue *queue)
+    return result;
+ }
+ 
++void
++vk_queue_submit_install_points(struct vk_queue *queue,
++                               struct vk_queue_submit *submit)
++{
++   if (submit->_signal_points == NULL)
++      return;
++
++   for (uint32_t i = 0; i < submit->signal_count; i++) {
++      if (submit->_signal_points[i] == NULL)
++         continue;
++
++      vk_sync_timeline_point_install(queue->base.device,
++                                     submit->_signal_points[i]);
++
++      /* Installing the point consumes our reference */
++      submit->_signal_points[i] = NULL;
++   }
++}
++
+ static VkResult
+ vk_queue_submit_final(struct vk_queue *queue,
+                       struct vk_queue_submit *submit)
+@@ -687,18 +707,7 @@ vk_queue_submit_final(struct vk_queue *queue,
+    if (unlikely(result != VK_SUCCESS))
+       return result;
+ 
+-   if (submit->_signal_points) {
+-      for (uint32_t i = 0; i < submit->signal_count; i++) {
+-         if (submit->_signal_points[i] == NULL)
+-            continue;
+-
+-         vk_sync_timeline_point_install(queue->base.device,
+-                                        submit->_signal_points[i]);
+-
+-         /* Installing the point consumes our reference */
+-         submit->_signal_points[i] = NULL;
+-      }
+-   }
++   vk_queue_submit_install_points(queue, submit);
+ 
+    return VK_SUCCESS;
+ }
+@@ -784,7 +793,8 @@ vk_device_wait_deferred_signal(struct vk_device *device,
+                                const struct vk_sync *sync,
+                                uint64_t timeout_ns)
+ {
+-   if (device->submit_mode != VK_QUEUE_SUBMIT_MODE_DEFERRED)
++   if (device->submit_mode != VK_QUEUE_SUBMIT_MODE_DEFERRED &&
++       device->submit_mode != VK_QUEUE_SUBMIT_MODE_THREADED)
+       return VK_SUCCESS;
+ 
+    bool have_deadline = false;
+@@ -923,7 +933,9 @@ vk_queue_stop_submit_thread(struct vk_queue *queue)
+ 
+    thrd_join(queue->submit.thread, NULL);
+ 
+-   assert(list_is_empty(&queue->submit.submits));
++   /* vk_queue_finish() destroys what a lost device leaves behind. */
++   assert(list_is_empty(&queue->submit.submits) ||
++          vk_device_is_lost_no_report(queue->base.device));
+    queue->submit.mode = VK_QUEUE_SUBMIT_MODE_IMMEDIATE;
+ }
+ 
+diff --git a/src/vulkan/runtime/vk_queue.h b/src/vulkan/runtime/vk_queue.h
+index 2c398ea..c4dd989 100644
+--- a/src/vulkan/runtime/vk_queue.h
++++ b/src/vulkan/runtime/vk_queue.h
+@@ -320,6 +320,21 @@ struct vk_queue_submit {
+    bool is_protected;
+ };
+ 
++/** Returns true if signal `i` is a time point of an emulated timeline
++ *
++ * Only before vk_queue_submit_install_points().
++ */
++static inline bool
++vk_queue_submit_signals_point(const struct vk_queue_submit *submit, uint32_t i)
++{
++   return submit->_signal_points != NULL && submit->_signal_points[i] != NULL;
++}
++
++/** Makes the time points this submit signals visible to waiters */
++void
++vk_queue_submit_install_points(struct vk_queue *queue,
++                               struct vk_queue_submit *submit);
++
+ static inline bool
+ vk_queue_submit_has_bind(const struct vk_queue_submit *submit)
+ {
+diff --git a/src/vulkan/runtime/vk_sync_timeline.c b/src/vulkan/runtime/vk_sync_timeline.c
+index 4df11d8..16502fd 100644
+--- a/src/vulkan/runtime/vk_sync_timeline.c
++++ b/src/vulkan/runtime/vk_sync_timeline.c
+@@ -507,17 +507,29 @@ vk_sync_timeline_wait_locked(struct vk_device *device,
+                              enum vk_sync_wait_flags wait_flags,
+                              uint64_t abs_timeout_ns)
+ {
+-   struct timespec abs_timeout_ts;
+-   timespec_from_nsec(&abs_timeout_ts, abs_timeout_ns);
+-
+    /* Wait on the queue_submit condition variable until the timeline has a
+     * time point pending that's at least as high as wait_value.
++    *
++    * If the submit that signals it fails, nobody installs the point and
++    * nobody wakes us, so look for a lost device once a second.
+     */
+    while (state->highest_pending < wait_value) {
++      uint64_t wake_ns = abs_timeout_ns;
++      if (abs_timeout_ns != 0)
++         wake_ns = MIN2(wake_ns, os_time_get_absolute_timeout(1000000000));
++
++      struct timespec wake_ts;
++      timespec_from_nsec(&wake_ts, wake_ns);
++
+       int ret = u_cnd_monotonic_timedwait(&state->cond, &state->mutex,
+-                                          &abs_timeout_ts);
+-      if (ret == thrd_timedout)
+-         return VK_TIMEOUT;
++                                          &wake_ts);
++      if (ret == thrd_timedout) {
++         if (wake_ns == abs_timeout_ns)
++            return VK_TIMEOUT;
++         if (vk_device_is_lost(device))
++            return VK_ERROR_DEVICE_LOST;
++         continue;
++      }
+ 
+       if (ret != thrd_success)
+          return vk_errorf(device, VK_ERROR_UNKNOWN, "cnd_timedwait failed");

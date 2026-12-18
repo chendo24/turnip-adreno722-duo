@@ -1,0 +1,34 @@
+From: Brian Degenhardt <bmd@bmdhacks.com>, adapted for Turnip Duo
+Subject: tu: flush before a declared feedback-loop draw on a7xx
+
+Emit CCU colour clean, UCHE cache invalidate, and wait-for-idle before
+draws whose pipeline or dynamic state declares an attachment feedback loop
+on Adreno 7xx, matching ARMSX2's axfl2 coherency contract without forcing
+expensive per-overlap stalls when rasterization-order access is not requested.
+
+Based on:
+https://github.com/bmdhacks/armsx2-turnip/commit/7a7f973ef8bc0f6a6adc21db690f9e2350b6a39d
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index d73956d..f8b75de 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -9499,6 +9499,18 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+    if (cmd->state.dirty & TU_CMD_DIRTY_FS)
+       tu_flush_dynamic_input_attachments<CHIP>(cmd);
+ 
++   /* ARMSX2 feedback-loop coherency on a7xx: flush color CCU + UCHE + WFI
++    * before draws that declare an attachment feedback loop so emulators can
++    * omit per-draw color->FS barriers. Overlapping primitives within one draw
++    * remain governed by raster_order_attachment_access.
++    */
++   if (CHIP == A7XX &&
++       (cmd->vk.dynamic_graphics_state.feedback_loops |
++        cmd->state.pipeline_feedback_loops) != 0)
++      cmd->state.renderpass_cache.flush_bits |=
++         TU_CMD_FLAG_CCU_CLEAN_COLOR | TU_CMD_FLAG_CACHE_INVALIDATE |
++         TU_CMD_FLAG_WAIT_FOR_IDLE;
++
+    tu_emit_cache_flush_renderpass<CHIP>(cmd);
+ 
+    if ((dyn_dirty &&

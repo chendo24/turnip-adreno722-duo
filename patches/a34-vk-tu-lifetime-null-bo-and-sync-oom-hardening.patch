@@ -1,0 +1,286 @@
+From: Daniel Schürmann, Zeng Cheng, whitebelyash & Amaral
+Subject: vulkan/tu: harden sync OOM, partial queue loss, RMV init, NULL BO bind, and lifetime cleanup
+
+1. Handle heap allocation failures in multi-semaphore waits and report device
+   loss after partial queue submissions (Mesa MR !47610).
+2. Check hash table allocation in vk_memory_trace_init() before setting enabled
+   (Mesa MR !47402).
+3. Fix four live Turnip resource/NULL bugs: propagate tu_pipeline_allocate_cs()
+   errors and free pipeline on GPL copy error, guard buffer->bo NULL deref on
+   VK_NULL_HANDLE buffer bind, release derived perf counters in tu_query_pool_destroy()
+   (dead copy-paste is_perf_query_raw branch), and call tu_shader_destroy() on
+   shader upload failure instead of leaking variants.
+---
+diff --git a/src/freedreno/vulkan/tu_buffer.cc b/src/freedreno/vulkan/tu_buffer.cc
+index f24eb5f..f478dca 100644
+--- a/src/freedreno/vulkan/tu_buffer.cc
++++ b/src/freedreno/vulkan/tu_buffer.cc
+@@ -224,15 +224,15 @@ tu_BindBufferMemory2(VkDevice device,
+          tu_perfetto_log_bind_buffer(dev, buffer);
+ #endif
+          buffer->bo_size = mem->bo->size;
++
++         TU_RMV(buffer_bind, dev, buffer);
++
++         vk_address_binding_report(&instance->vk, &buffer->vk.base,
++                                   buffer->bo->iova, buffer->bo->size,
++                                   VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
+       } else {
+          buffer->bo = NULL;
+       }
+-
+-      TU_RMV(buffer_bind, dev, buffer);
+-
+-      vk_address_binding_report(&instance->vk, &buffer->vk.base,
+-                                buffer->bo->iova, buffer->bo->size,
+-                                VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
+    }
+    return VK_SUCCESS;
+ }
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index d4b6de2..6816f21 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -5080,15 +5080,15 @@ tu_pipeline_builder_build(struct tu_pipeline_builder *builder,
+ 
+    result = tu_pipeline_allocate_cs(builder->device, *pipeline,
+                                     &builder->layout, builder, NULL);
+-
++   if (result != VK_SUCCESS) {
++      tu_pipeline_finish(*pipeline, builder->device, builder->alloc);
++      vk_object_free(&builder->device->vk, builder->alloc, *pipeline);
++      return result;
++   }
+ 
+    if (set_combined_state(builder, *pipeline,
+                           VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT |
+                           VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT)) {
+-      if (result != VK_SUCCESS) {
+-         vk_object_free(&builder->device->vk, builder->alloc, *pipeline);
+-         return result;
+-      }
+ 
+       tu_emit_program_state<CHIP>(&(*pipeline)->cs, &(*pipeline)->program,
+                                   (*pipeline)->shaders);
+@@ -5130,6 +5130,7 @@ tu_pipeline_builder_build(struct tu_pipeline_builder *builder,
+                                                &library->state_data);
+       if (result != VK_SUCCESS) {
+          tu_pipeline_finish(*pipeline, builder->device, builder->alloc);
++         vk_object_free(&builder->device->vk, builder->alloc, *pipeline);
+          return result;
+       }
+    } else {
+diff --git a/src/freedreno/vulkan/tu_query_pool.cc b/src/freedreno/vulkan/tu_query_pool.cc
+index 5def68e..68687dc 100644
+--- a/src/freedreno/vulkan/tu_query_pool.cc
++++ b/src/freedreno/vulkan/tu_query_pool.cc
+@@ -301,7 +301,7 @@ tu_query_pool_destroy(struct tu_device *device, struct tu_query_pool *pool,
+          if (perf_query->data[i].pass == 0)
+             fd_perfcntr_release(device->perfcntrs, perf_query->data[i].counter);
+       }
+-   } else if (is_perf_query_raw(pool)) {
++   } else if (is_perf_query_derived(pool)) {
+       struct tu_perf_query_derived *perf_query = &pool->perf_query.derived;
+       struct fd_derived_counter_collection *collection = perf_query->collection;
+ 
+diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
+index 7ad394b..0d2c4ac 100644
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -3864,7 +3864,7 @@ tu_shader_deserialize(struct vk_pipeline_cache *cache,
+ 
+    VkResult result = tu_upload_shader(dev, shader);
+    if (result != VK_SUCCESS) {
+-      vk_free(&dev->vk.alloc, shader);
++      tu_shader_destroy(dev, shader);
+       return NULL;
+    }
+ 
+@@ -4634,7 +4634,7 @@ tu_shader_create_internal(struct tu_device *dev,
+    if (!deferred_ir3_out) {
+       VkResult result = tu_upload_shader(dev, shader);
+       if (result != VK_SUCCESS) {
+-         vk_free(&dev->vk.alloc, shader);
++         tu_shader_destroy(dev, shader);
+          return result;
+       }
+    }
+diff --git a/src/vulkan/runtime/rmv/vk_rmv_common.c b/src/vulkan/runtime/rmv/vk_rmv_common.c
+index 9839399..db21121 100644
+--- a/src/vulkan/runtime/rmv/vk_rmv_common.c
++++ b/src/vulkan/runtime/rmv/vk_rmv_common.c
+@@ -28,13 +28,18 @@
+ void
+ vk_memory_trace_init(struct vk_device *device, const struct vk_rmv_device_info *device_info)
+ {
++   /* Do the only potentially-failing allocation first so we can bail
++    * out cleanly with zero cleanup if OOM happens. */
++   device->memory_trace_data.handle_table = _mesa_hash_table_u64_create(NULL);
++   if (!device->memory_trace_data.handle_table)
++      return;
++
+    device->memory_trace_data.device_info = *device_info;
+    device->memory_trace_data.is_enabled = true;
+    device->memory_trace_data.tokens = UTIL_DYNARRAY_INIT;
+    simple_mtx_init(&device->memory_trace_data.token_mtx, mtx_plain);
+ 
+-   device->memory_trace_data.next_resource_id = 1;
+-   device->memory_trace_data.handle_table = _mesa_hash_table_u64_create(NULL);
++   device->memory_trace_data.next_resource_id = 1;   
+ }
+ 
+ void
+diff --git a/src/vulkan/runtime/vk_drm_syncobj.c b/src/vulkan/runtime/vk_drm_syncobj.c
+index 57de98e..39c9f59 100644
+--- a/src/vulkan/runtime/vk_drm_syncobj.c
++++ b/src/vulkan/runtime/vk_drm_syncobj.c
+@@ -300,6 +300,11 @@ vk_drm_syncobj_wait_many(struct vk_device *device,
+ 
+    STACK_ARRAY(uint32_t, handles, wait_count);
+    STACK_ARRAY(uint64_t, wait_values, wait_count);
++   if (unlikely(!handles || !wait_values)) {
++      STACK_ARRAY_FINISH(handles);
++      STACK_ARRAY_FINISH(wait_values);
++      return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
++   }
+ 
+    uint32_t j = 0;
+    bool has_timeline = false;
+diff --git a/src/vulkan/runtime/vk_queue.c b/src/vulkan/runtime/vk_queue.c
+index f8afcee..1aecf67 100644
+--- a/src/vulkan/runtime/vk_queue.c
++++ b/src/vulkan/runtime/vk_queue.c
+@@ -1277,7 +1277,8 @@ fail:
+ static VkResult
+ vk_queue_merge_submit(struct vk_queue *queue,
+                       struct vk_queue_submit **last_submit,
+-                      struct vk_queue_submit *submit)
++                      struct vk_queue_submit *submit,
++                      bool *submitted)
+ {
+    if (*last_submit == NULL) {
+       *last_submit = submit;
+@@ -1295,6 +1296,7 @@ vk_queue_merge_submit(struct vk_queue *queue,
+    *last_submit = NULL;
+ 
+    if (likely(result == VK_SUCCESS)) {
++      *submitted = true;
+       *last_submit = submit;
+    } else {
+       vk_queue_submit_destroy(queue, submit);
+@@ -1303,6 +1305,24 @@ vk_queue_merge_submit(struct vk_queue *queue,
+    return result;
+ }
+ 
++static VkResult
++vk_queue_finish_submit(struct vk_queue *queue,
++                       struct vk_queue_submit *last_submit,
++                       bool submitted,
++                       VkResult result)
++{
++   if (likely(result == VK_SUCCESS))
++      result = vk_queue_submit(queue, last_submit);
++   else if (last_submit)
++      vk_queue_submit_destroy(queue, last_submit);
++
++   /* We can't return OOM if an earlier batch is already in flight. */
++   if (unlikely(result != VK_SUCCESS) && submitted && result != VK_ERROR_DEVICE_LOST)
++      return vk_queue_set_lost(queue, "Queue submission failed after an earlier batch succeeded");
++
++   return result;
++}
++
+ static VkResult
+ vk_queue_signal_sync(struct vk_queue *queue,
+                      struct vk_sync *sync,
+@@ -1412,6 +1432,7 @@ vk_common_QueueSubmit2(VkQueue _queue,
+    }
+ 
+    struct vk_queue_submit *last_submit = NULL;
++   bool submitted = false;
+    for (uint32_t i = 0; i < submitCount; i++) {
+       struct vulkan_submit_info info = {
+          .pNext = pSubmits[i].pNext,
+@@ -1427,21 +1448,14 @@ vk_common_QueueSubmit2(VkQueue _queue,
+       };
+       struct vk_queue_submit *submit;
+       result = vk_queue_submit_create(queue, &info, &submit);
+-      if (unlikely(result != VK_SUCCESS))
+-         return result;
+-
+-      result = vk_queue_merge_submit(queue, &last_submit, submit);
+-      if (unlikely(result != VK_SUCCESS))
+-         return result;
+-   }
++      if (likely(result == VK_SUCCESS))
++         result = vk_queue_merge_submit(queue, &last_submit, submit, &submitted);
+ 
+-   if (last_submit != NULL) {
+-      result = vk_queue_submit(queue, last_submit);
+       if (unlikely(result != VK_SUCCESS))
+-         return result;
++         break;
+    }
+ 
+-   return VK_SUCCESS;
++   return vk_queue_finish_submit(queue, last_submit, submitted, result);
+ }
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL
+@@ -1466,6 +1480,7 @@ vk_common_QueueBindSparse(VkQueue _queue,
+    }
+ 
+    struct vk_queue_submit *last_submit = NULL;
++   bool submitted = false;
+    for (uint32_t i = 0; i < bindInfoCount; i++) {
+       const VkTimelineSemaphoreSubmitInfo *timeline_info =
+          vk_find_struct_const(pBindInfo[i].pNext, TIMELINE_SEMAPHORE_SUBMIT_INFO);
+@@ -1478,7 +1493,8 @@ vk_common_QueueBindSparse(VkQueue _queue,
+       if (!wait_semaphore_infos || !signal_semaphore_infos) {
+          STACK_ARRAY_FINISH(wait_semaphore_infos);
+          STACK_ARRAY_FINISH(signal_semaphore_infos);
+-         return vk_error(queue, VK_ERROR_OUT_OF_HOST_MEMORY);
++         result = vk_error(queue, VK_ERROR_OUT_OF_HOST_MEMORY);
++         break;
+       }
+ 
+       for (uint32_t j = 0; j < pBindInfo[i].waitSemaphoreCount; j++) {
+@@ -1548,22 +1564,16 @@ vk_common_QueueBindSparse(VkQueue _queue,
+       struct vk_queue_submit *submit;
+       result = vk_queue_submit_create(queue, &info, &submit);
+       if (likely(result == VK_SUCCESS))
+-         result = vk_queue_merge_submit(queue, &last_submit, submit);
++         result = vk_queue_merge_submit(queue, &last_submit, submit, &submitted);
+ 
+       STACK_ARRAY_FINISH(wait_semaphore_infos);
+       STACK_ARRAY_FINISH(signal_semaphore_infos);
+ 
+       if (unlikely(result != VK_SUCCESS))
+-         return result;
+-   }
+-
+-   if (last_submit != NULL) {
+-      result = vk_queue_submit(queue, last_submit);
+-      if (unlikely(result != VK_SUCCESS))
+-         return result;
++         break;
+    }
+ 
+-   return VK_SUCCESS;
++   return vk_queue_finish_submit(queue, last_submit, submitted, result);
+ }
+ 
+ static const struct vk_sync_type *
+diff --git a/src/vulkan/runtime/vk_semaphore.c b/src/vulkan/runtime/vk_semaphore.c
+index 534eaa7..6e74670 100644
+--- a/src/vulkan/runtime/vk_semaphore.c
++++ b/src/vulkan/runtime/vk_semaphore.c
+@@ -342,6 +342,8 @@ vk_common_WaitSemaphores(VkDevice _device,
+ 
+    const uint32_t wait_count = pWaitInfo->semaphoreCount;
+    STACK_ARRAY(struct vk_sync_wait, waits, pWaitInfo->semaphoreCount);
++   if (unlikely(!waits))
++      return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+ 
+    for (uint32_t i = 0; i < wait_count; i++) {
+       VK_FROM_HANDLE(vk_semaphore, semaphore, pWaitInfo->pSemaphores[i]);

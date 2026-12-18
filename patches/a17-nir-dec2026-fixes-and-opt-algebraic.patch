@@ -1,0 +1,320 @@
+From: Upstream Mesa (Emma Anholt, Alyssa Rosenzweig, hamb3r)
+Subject: nir: Dec 2026 shadow/64-bit/vec5 fixes, shift algebraic opts, and abs(ddy)
+
+Backport merged upstream Mesa main NIR fixes and shader-codegen improvements:
+- b8f32494acc: read swizzled depth channel in nir_lower_tex_shadow
+- 5d8e6f8e2ba / d7912f8388c / f80ca1a2c95: 64-bit extract/bitfield_extract & vec5 fixes
+- 34b98ec3ac8 / 15d52443446: drop dead isub patterns and bit-size additions from shifts
+  (-1.55% instrs / -3.04% NOPs on ir3 a750)
+- 1ba8da65646 / c702d5c5081: chase moves in ignore_sign_bit & optimize abs(ddy)/fwidth
+---
+diff --git a/src/compiler/nir/nir.c b/src/compiler/nir/nir.c
+index 31eff07..2ff1d43 100644
+--- a/src/compiler/nir/nir.c
++++ b/src/compiler/nir/nir.c
+@@ -1921,6 +1921,9 @@ nir_def_all_uses_ignore_sign_bit(const nir_def *def)
+          /* a * a doesn't care about sign of a. */
+          if (src_index < 2 && nir_alu_srcs_equal(alu, alu, 0, 1))
+             continue;
++      } else if (nir_op_is_vec_or_mov(alu->op) &&
++                 nir_def_all_uses_ignore_sign_bit(&alu->def)) {
++         continue;
+       }
+ 
+       return false;
+diff --git a/src/compiler/nir/nir_lower_alu_width.c b/src/compiler/nir/nir_lower_alu_width.c
+index eb69d79..1daee99 100644
+--- a/src/compiler/nir/nir_lower_alu_width.c
++++ b/src/compiler/nir/nir_lower_alu_width.c
+@@ -223,6 +223,7 @@ lower_alu_instr_width(nir_builder *b, nir_instr *instr, void *_data)
+    case name##2:                           \
+    case name##3:                           \
+    case name##4:                           \
++   case name##5:                           \
+    case name##8:                           \
+    case name##16:                          \
+       return lower_reduction(alu, chan, merge, b, true);
+@@ -340,12 +341,14 @@ lower_alu_instr_width(nir_builder *b, nir_instr *instr, void *_data)
+    case nir_op_fdot2:
+    case nir_op_fdot3:
+    case nir_op_fdot4:
++   case nir_op_fdot5:
+    case nir_op_fdot8:
+    case nir_op_fdot16:
+       return lower_fdot(alu, b, false);
+    case nir_op_bfdot2:
+    case nir_op_bfdot3:
+    case nir_op_bfdot4:
++   case nir_op_bfdot5:
+    case nir_op_bfdot8:
+    case nir_op_bfdot16:
+       if (b->shader->options->has_bfdot2_bfadd)
+diff --git a/src/compiler/nir/nir_lower_tex_shadow.c b/src/compiler/nir/nir_lower_tex_shadow.c
+index c830851..7451bec 100644
+--- a/src/compiler/nir/nir_lower_tex_shadow.c
++++ b/src/compiler/nir/nir_lower_tex_shadow.c
+@@ -129,8 +129,31 @@ nir_lower_tex_shadow_impl(nir_builder *b, nir_instr *instr, void *data)
+       swizzle = options->tex_swizzles[sampler_binding];
+    }
+ 
++   const unsigned swz[4] = {
++      swizzle.swizzle_r,
++      swizzle.swizzle_g,
++      swizzle.swizzle_b,
++      swizzle.swizzle_a,
++   };
++
+    const bool gather = tex->op == nir_texop_tg4;
+-   nir_def *value = gather ? &tex->def : nir_channel(b, &tex->def, 0);
++   nir_def *value;
++   if (gather) {
++      value = &tex->def;
++   } else {
++      /* The hardware sampler view may have already applied tex_swizzles when
++       * sampling without comparison, so read the first channel that maps to
++       * component 0 (red/depth) rather than assuming channel 0.
++       */
++      unsigned tex_r_channel = 0;
++      for (unsigned i = 0; i < 4; i++) {
++         if (swz[i] == 0) {
++            tex_r_channel = i;
++            break;
++         }
++      }
++      value = nir_channel(b, &tex->def, tex_r_channel);
++   }
+ 
+    nir_def *result = nir_b2f32(b, nir_compare_func(b, compare_func, cmp, value));
+    nir_def *one = nir_imm_float(b, 1.0);
+@@ -144,18 +167,18 @@ nir_lower_tex_shadow_impl(nir_builder *b, nir_instr *instr, void *data)
+       /* A shadow gather returns the compare result of each of the four
+        * texels, so only the red swizzle applies.
+        */
+-      result = lookup[swizzle.swizzle_r];
++      assert(swz[0] < ARRAY_SIZE(lookup));
++      result = lookup[swz[0]];
+ 
+       /* NEVER, ALWAYS and the constant swizzles are scalar */
+       if (result->num_components == 1)
+          result = nir_replicate(b, result, 4);
+    } else {
+-      nir_def *r[4] = {
+-         lookup[swizzle.swizzle_r],
+-         lookup[swizzle.swizzle_g],
+-         lookup[swizzle.swizzle_b],
+-         lookup[swizzle.swizzle_a],
+-      };
++      nir_def *r[4];
++      for (unsigned i = 0; i < 4; i++) {
++         assert(swz[i] < ARRAY_SIZE(lookup));
++         r[i] = lookup[swz[i]];
++      }
+ 
+       result = nir_vec(b, r, num_components);
+    }
+diff --git a/src/compiler/nir/nir_lower_wpos_ytransform.c b/src/compiler/nir/nir_lower_wpos_ytransform.c
+index 552f817..0cc788b 100644
+--- a/src/compiler/nir/nir_lower_wpos_ytransform.c
++++ b/src/compiler/nir/nir_lower_wpos_ytransform.c
+@@ -210,10 +210,17 @@ lower_fragcoord(lower_wpos_ytransform_state *state, nir_intrinsic_instr *intr)
+  * Lower 'ddy(p)' into 'fmul(ddy(p), transform.x))'. We could multiply either
+  * inside or outside the derivative (due to linearity), but multiplying outside
+  * exposes more CSE and FMA fusion opportunities on average.
++ *
++ * Note that transform.x is ±1 so this isn't necessary if the users ignore the
++ * sign, which is the case for fwidth.
+  */
+ static bool
+ lower_ddy(lower_wpos_ytransform_state *state, nir_intrinsic_instr *ddy)
+ {
++   if (nir_def_all_uses_ignore_sign_bit(&ddy->def)) {
++      return false;
++   }
++
+    nir_builder *b = &state->b;
+    nir_def *wpostrans = get_transform(state);
+ 
+diff --git a/src/compiler/nir/nir_opcodes.py b/src/compiler/nir/nir_opcodes.py
+index 50c8cb8..a27c75e 100644
+--- a/src/compiler/nir/nir_opcodes.py
++++ b/src/compiler/nir/nir_opcodes.py
+@@ -1324,28 +1324,28 @@ if (bits == 0) {
+ # GLSL bitfieldExtract()
+ opcode("ubitfield_extract", 0, tuint,
+        [0, 0, 0], [tuint, tint32, tint32], False, "", """
+-unsigned base = src0;
++uint64_t base = src0;
+ int offset = src1, bits = src2;
+ if (bits == 0) {
+    dst = 0;
+-} else if (bits < 0 || offset < 0 || offset + bits > bit_size) {
++} else if (bits < 0 || offset < 0 || (int64_t)offset + bits > bit_size) {
+    dst = 0; /* undefined per the spec */
+    poison = true;
+ } else {
+-   dst = (base >> offset) & ((1ull << bits) - 1);
++   dst = (base >> offset) & BITFIELD64_MASK(bits);
+ }
+ """)
+ opcode("ibitfield_extract", 0, tint,
+        [0, 0, 0], [tint, tint32, tint32], False, "", """
+-int base = src0;
++int64_t base = src0;
+ int offset = src1, bits = src2;
+ if (bits == 0) {
+    dst = 0;
+-} else if (offset < 0 || bits < 0 || offset + bits > bit_size) {
++} else if (offset < 0 || bits < 0 || (int64_t)offset + bits > bit_size) {
+    dst = 0;
+    poison = true;
+ } else {
+-   dst = (int32_t)((uint32_t)base << (32 - offset - bits)) >> (32 - bits); /* use sign-extending shift */
++   dst = util_mask_sign_extend(base >> offset, bits);
+ }
+ """)
+ 
+@@ -1390,7 +1390,7 @@ uint64_t base = src0, insert = src1;
+ int offset = src2, bits = src3;
+ if (bits == 0) {
+    dst = base;
+-} else if (offset < 0 || bits < 0 || bits + offset > bit_size) {
++} else if (offset < 0 || bits < 0 || (int64_t)bits + offset > bit_size) {
+    dst = 0;
+    poison = true;
+ } else {
+diff --git a/src/compiler/nir/nir_opt_algebraic.py b/src/compiler/nir/nir_opt_algebraic.py
+index 793a03d..3a02d19 100644
+--- a/src/compiler/nir/nir_opt_algebraic.py
++++ b/src/compiler/nir/nir_opt_algebraic.py
+@@ -168,9 +168,12 @@ def add_fabs_fneg(pattern, replacements, commutative = True):
+ 
+ # Convenience function for use in replacement patterns that need to know
+ # a->bit_size as a contant value in the replacement.
+-def bit_size(a):
++def get_bit_size(a):
+     return ('bit_count', ('ior', a, -1))
+ 
++def bit_size(a):
++    return get_bit_size(a)
++
+ optimize_fcanonicalize = [
+    # Eliminate all fcanonicalize if we are not required to flush denormals.
+    # Technically this is inexact for the case where we don't know the denorms
+@@ -509,9 +512,24 @@ optimizations.extend([
+    (('sdot_2x16_iadd_sat', a, b, c), ('iadd_sat', sdot_2x16_a_b, c), '!options->has_dot_2x16'),
+ ])
+ 
+-# Canonicalize shift counts.
++# Canonicalize shift counts (and the other sources that get masked by the bit
++# size, see nir_opcodes.py).  Shift counts make a lot more sense as (e.g.) a
++# positive 9 than a -23, and drivers can fold those immediates better.  We can
++# also drop additions of constant multiples of the bit size to them (such as
++# subtracting a variable from the bit size, common in some lowerings).  We only
++# handle constants in that case rather than using nir_def_num_lsb_zero() to find
++# variable multiples, since that's expensive and the constant case is the one
++# that comes up in practice.
++#
++# Note that bitz/bitnz are not included, since they get created by
++# algebraic_late, and their counts should be canonical already.
+ for op in ['ishr', 'ushr', 'ishl', 'urol', 'uror']:
+-    optimizations.append(((op, a, '#b(uint)'), (op, a, ('iand', b, ('iadd', bit_size(a), -1))), when('b >= a->bit_size')))
++    optimizations.extend([
++        ((op, a, '#b(uint)'), (op, a, ('iand', b, ('iadd', get_bit_size(a), -1))),
++         when('b >= a->bit_size')),
++        ((op, a, ('iadd', '#b(uint)', c)), (op, a, c),
++         when('(b & (a->bit_size - 1)) == 0')),
++    ])
+ 
+ optimizations.extend([
+     (('bfm', '#a(uint)', b), ('bfm', ('iand', a, 31), b), when('a >= 32')),
+@@ -520,6 +538,19 @@ optimizations.extend([
+     (('ibfe', a, b, '#c(uint)'), ('ibfe', a, b, ('iand', c, 31)), when('c >= 32')),
+     (('ubfe', a, '#b(uint)', c), ('ubfe', a, ('iand', b, 31), c), when('b >= 32')),
+     (('ubfe', a, b, '#c(uint)'), ('ubfe', a, b, ('iand', c, 31)), when('c >= 32')),
++    (('shfr', a, b, '#c(uint)'), ('shfr', a, b, ('iand', c, 31)), when('c >= 32')),
++    (('bfm', ('iadd', '#a(uint)', b), c), ('bfm', b, c), when('(a & 31) == 0')),
++    (('bfm', a, ('iadd', '#b(uint)', c)), ('bfm', a, c), when('(b & 31) == 0')),
++    (('ibfe', a, ('iadd', '#b(uint)', c), d),
++     ('ibfe', a, c, d), when('(b & 31) == 0')),
++    (('ibfe', a, b, ('iadd', '#c(uint)', d)),
++     ('ibfe', a, b, d), when('(c & 31) == 0')),
++    (('ubfe', a, ('iadd', '#b(uint)', c), d),
++     ('ubfe', a, c, d), when('(b & 31) == 0')),
++    (('ubfe', a, b, ('iadd', '#c(uint)', d)),
++     ('ubfe', a, b, d), when('(c & 31) == 0')),
++    (('shfr', a, b, ('iadd', '#c(uint)', d)),
++     ('shfr', a, b, d), when('(c & 31) == 0')),
+ ])
+ 
+ # Float sizes
+@@ -1911,22 +1942,18 @@ optimizations.extend([
+    (('bcsel', ('ine', b, 0), ('ushr', a, b), a), ('ushr', a, b)),
+    (('bcsel', ('ine', b, 0), ('ishr', a, b), a), ('ishr', a, b)),
+    (('bcsel', ('ine', b, 0), ('ishl', a, b), a), ('ishl', a, b)),
+-   (('ior', ('ishl@16', a, b), ('ushr@16', a, ('iadd', 16, ('ineg', b)))), ('urol', a, b), 'options->has_rotate16'),
+-   (('ior', ('ishl@16', a, b), ('ushr@16', a, ('isub', 16, b))), ('urol', a, b), 'options->has_rotate16'),
+-   (('ior', ('ishl@32', a, b), ('ushr@32', a, ('iadd', 32, ('ineg', b)))), ('urol', a, b), 'options->has_rotate32'),
+-   (('ior', ('ishl@32', a, b), ('ushr@32', a, ('isub', 32, b))), ('urol', a, b), 'options->has_rotate32'),
+-   (('ior', ('ushr@16', a, b), ('ishl@16', a, ('iadd', 16, ('ineg', b)))), ('uror', a, b), 'options->has_rotate16'),
+-   (('ior', ('ushr@16', a, b), ('ishl@16', a, ('isub', 16, b))), ('uror', a, b), 'options->has_rotate16'),
+-   (('ior', ('ushr@32', a, b), ('ishl@32', a, ('iadd', 32, ('ineg', b)))), ('uror', a, b), 'options->has_rotate32'),
+-   (('ior', ('ushr@32', a, b), ('ishl@32', a, ('isub', 32, b))), ('uror', a, b), 'options->has_rotate32'),
+-   (('urol@8',  a, b), ('ior', ('ishl', a, b), ('ushr', a, ('isub',  8, b))), '!options->has_rotate8'),
+-   (('urol@16', a, b), ('ior', ('ishl', a, b), ('ushr', a, ('isub', 16, b))), '!options->has_rotate16'),
+-   (('urol@32', a, b), ('ior', ('ishl', a, b), ('ushr', a, ('isub', 32, b))), '!options->has_rotate32'),
+-   (('urol@64', a, b), ('ior', ('ishl', a, b), ('ushr', a, ('isub', 64, b)))),
+-   (('uror@8',  a, b), ('ior', ('ushr', a, b), ('ishl', a, ('isub',  8, b))), '!options->has_rotate8'),
+-   (('uror@16', a, b), ('ior', ('ushr', a, b), ('ishl', a, ('isub', 16, b))), '!options->has_rotate16'),
+-   (('uror@32', a, b), ('ior', ('ushr', a, b), ('ishl', a, ('isub', 32, b))), '!options->has_rotate32'),
+-   (('uror@64', a, b), ('ior', ('ushr', a, b), ('ishl', a, ('isub', 64, b)))),
++   (('ior', ('ishl@16', a, b), ('ushr@16', a, ('ineg', b))), ('urol', a, b), 'options->has_rotate16'),
++   (('ior', ('ishl@32', a, b), ('ushr@32', a, ('ineg', b))), ('urol', a, b), 'options->has_rotate32'),
++   (('ior', ('ushr@16', a, b), ('ishl@16', a, ('ineg', b))), ('uror', a, b), 'options->has_rotate16'),
++   (('ior', ('ushr@32', a, b), ('ishl@32', a, ('ineg', b))), ('uror', a, b), 'options->has_rotate32'),
++   (('urol@8',  a, b), ('ior', ('ishl', a, b), ('ushr', a, ('ineg', b))), '!options->has_rotate8'),
++   (('urol@16', a, b), ('ior', ('ishl', a, b), ('ushr', a, ('ineg', b))), '!options->has_rotate16'),
++   (('urol@32', a, b), ('ior', ('ishl', a, b), ('ushr', a, ('ineg', b))), '!options->has_rotate32'),
++   (('urol@64', a, b), ('ior', ('ishl', a, b), ('ushr', a, ('ineg', b)))),
++   (('uror@8',  a, b), ('ior', ('ushr', a, b), ('ishl', a, ('ineg', b))), '!options->has_rotate8'),
++   (('uror@16', a, b), ('ior', ('ushr', a, b), ('ishl', a, ('ineg', b))), '!options->has_rotate16'),
++   (('uror@32', a, b), ('ior', ('ushr', a, b), ('ishl', a, ('ineg', b))), '!options->has_rotate32'),
++   (('uror@64', a, b), ('ior', ('ushr', a, b), ('ishl', a, ('ineg', b)))),
+ 
+    (('bitfield_select', 0xff000000, ('ishl', 'b@32', 24), ('ushr', a, 8)), ('shfr', b, a, 8), 'options->has_shfr32'),
+    (('bitfield_select', 0xffff0000, ('ishl', 'b@32', 16), ('extract_u16', a, 1)), ('shfr', b, a, 16), 'options->has_shfr32'),
+@@ -1937,9 +1964,9 @@ optimizations.extend([
+    (('ior', ('ishl', 'b@32', 24), ('ushr', a, 8)), ('shfr', b, a, 8), 'options->has_shfr32'),
+    (('ior', ('ishl', 'b@32', 16), ('extract_u16', a, 1)), ('shfr', b, a, 16), 'options->has_shfr32'),
+    (('ior', ('ishl', 'b@32', 8), ('extract_u8', a, 3)), ('shfr', b, a, 24), 'options->has_shfr32'),
+-   (('bcsel', ('ieq', ('iand', c, 0x1f), 0), a, ('ior', ('ishl', 'b@32', ('iadd', 32, ('ineg', c))), ('ushr@32', a, c))), ('shfr', b, a, c), 'options->has_shfr32'),
+-   (('bcsel', ('ine', ('iand', c, 0x1f), 0), ('ior', ('ishl', 'b@32', ('iadd', 32, ('ineg', c))), ('ushr@32', a, c)), a), ('shfr', b, a, c), 'options->has_shfr32'),
+-   (('ior', ('ishl', 'a@32', ('iadd', 32, ('ineg', b))), ('ushr@32', a, b)), ('shfr', a, a, b), 'options->has_shfr32 && !options->has_rotate32'),
++   (('bcsel', ('ieq', ('iand', c, 0x1f), 0), a, ('ior', ('ishl', 'b@32', ('ineg', c)), ('ushr@32', a, c))), ('shfr', b, a, c), 'options->has_shfr32'),
++   (('bcsel', ('ine', ('iand', c, 0x1f), 0), ('ior', ('ishl', 'b@32', ('ineg', c)), ('ushr@32', a, c)), a), ('shfr', b, a, c), 'options->has_shfr32'),
++   (('ior', ('ishl', 'a@32', ('ineg', b)), ('ushr@32', a, b)), ('shfr', a, a, b), 'options->has_shfr32 && !options->has_rotate32'),
+ 
+    # bfi(X, a, b) = (b & ~X) | (a & X)
+    # If X = ~0: (b & 0) | (a & 0xffffffff) = a
+@@ -2851,8 +2878,11 @@ optimizations.extend([
+     ('ufind_msb', ('u2u32', ('iand', 'value', ('ineg', 'value')))),
+     'options->lower_find_lsb'),
+ 
++   # Shift the field to the top of the value, then arithmetic-shift it back
++   # down.
+    (('extract_i8', a, 'b@32'),
+-    ('ishr', ('ishl', a, ('imul', ('isub', 3, b), 8)), 24),
++    ('ishr', ('ishl', a, ('isub', ('iadd', get_bit_size(a), -8), ('imul', b, 8))),
++     ('iadd', get_bit_size(a), -8)),
+     'options->lower_extract_byte'),
+ 
+    (('extract_u8', a, 'b@32'),
+@@ -2860,7 +2890,8 @@ optimizations.extend([
+     'options->lower_extract_byte'),
+ 
+    (('extract_i16', a, 'b@32'),
+-    ('ishr', ('ishl', a, ('imul', ('isub', 1, b), 16)), 16),
++    ('ishr', ('ishl', a, ('isub', ('iadd', get_bit_size(a), -16), ('imul', b, 16))),
++     ('iadd', get_bit_size(a), -16)),
+     'options->lower_extract_word'),
+ 
+    (('extract_u16', a, 'b@32'),

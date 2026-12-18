@@ -1,0 +1,68 @@
+From: Droid-Deck & The412Banner, adapted for Turnip Duo
+Subject: tu/driconf: A7xx SSBO emulation for MIO and safe device-local-only memory type for native Vulkan
+
+1. Add MIO: Memories in Orbit (mio.exe) to tu_enable_ssbo_emulation so its
+   >128 MiB SSBO geometry views render on Adreno 7xx (Uncharted u4/tll is
+   already present upstream in 00-turnip-defaults.conf).
+2. Expose the DEVICE_LOCAL-only memory type by default for native Vulkan apps
+   (such as AMD FidelityFX / RDR2 Vulkan) while explicitly keeping UMA
+   all-HOST_VISIBLE memory types for DXVK, vkd3d-proton, Zink, ANGLE, the
+   Android framework, and console emulators (Peanuts Native, Eden/yuzu,
+   Azahar/Citra, ARMSX2/PCSX2, ARMSX3/RPCS3, Dolphin, PPSSPP, Vita3K).
+
+Based on:
+https://github.com/Droid-Deck/Drivers/blob/main/patches/tu/0006-tu-expose-device-local-only-memory-type.patch
+https://github.com/The412Banner/Banners-Turnip/blob/A8xx/docs/MIO_A7XX_SSBO_LIMIT.md
+---
+diff --git a/src/freedreno/vulkan/00-turnip-defaults.conf b/src/freedreno/vulkan/00-turnip-defaults.conf
+index 02e8efd..6908332 100644
+--- a/src/freedreno/vulkan/00-turnip-defaults.conf
++++ b/src/freedreno/vulkan/00-turnip-defaults.conf
+@@ -62,6 +62,12 @@
+             <!-- Many Unreal Engine 5 games require tu_enable_ssbo_emulation -->
+             <option name="tu_enable_ssbo_emulation" value="true" />
+         </engine>
++        <engine engine_name_match="DXVK|vkd3d|mesa zink|ANGLE|android framework|^(Eden|yuzu|citron|sudachi|suyu)( .*)?$|^nxnative$|^(Citra|Azahar|PCSX2|ARMSX2|ARMSX3|RPCS3|Dolphin|PPSSPP|Vita3K)">
++            <!-- Keep all-HOST_VISIBLE UMA memory types for API translation
++                 layers and console emulators so they do not treat Adreno as a
++                 discrete GPU with staging copies. -->
++            <option name="tu_expose_device_local_only_memory_type" value="false" />
++        </engine>
+         <engine engine_name_match="ANGLE">
+             <!--
+                ANGLE uses customBorderColorWithoutFormat on D24S8 and doesn't check
+@@ -168,16 +174,9 @@
+         <application name="UNCHARTED: Legacy of Thieves Collection" application_name_match="^(u4|tll)(-l)?[.]exe$">
+             <option name="tu_enable_ssbo_emulation" value="true" />
+         </application>
+-        <application name="Red Dead Redemption 2" application_name_match="Red Dead Redemption 2">
+-            <!-- RDR2's native Vulkan renderer reports this application name
+-                 (its D3D12/vkd3d-proton path reports the executable name
+-                 "RDR2.exe" instead and must keep UMA). The shipped AMD FSR2
+-                 Vulkan backend requires a non-host-visible DEVICE_LOCAL
+-                 memory type ("invisible heap" rule written for discrete
+-                 GPUs) and fails on UMA without one.
+-                 See: https://gitlab.freedesktop.org/mesa/mesa/-/issues/16292
+-            -->
+-            <option name="tu_expose_device_local_only_memory_type" value="true" />
++        <application name="MIO: Memories in Orbit" application_name_match="^mio[.]exe$">
++            <!-- 650 MB mesh buffer read through >128 MiB SSBO views on A7xx -->
++            <option name="tu_enable_ssbo_emulation" value="true" />
+         </application>
+         <application name="Metal Gear Solid 4" application_name_match="mgs4.exe">
+              <!-- MGS4 with DX12 uses DGC for shadows and some menu text. It seems to have some workarounds for AMD.
+diff --git a/src/freedreno/vulkan/tu_drirc_gen.py b/src/freedreno/vulkan/tu_drirc_gen.py
+index c39d95e..bb1d36e 100644
+--- a/src/freedreno/vulkan/tu_drirc_gen.py
++++ b/src/freedreno/vulkan/tu_drirc_gen.py
+@@ -105,8 +105,8 @@ def declare_options():
+         B("tu_override_uncached_as_cache_coherent", False,
+           "Replaces uncached-host allocations with cached-coherent-host when possible. Only useful under x86 emulation where memory accesses tend to be atomic",
+           c_name="override_uncached_as_cache_coherent"),
+-        B("tu_expose_device_local_only_memory_type", False,
+-          "Expose an extra DEVICE_LOCAL-only memory type. Some applications may unconditionally expect non-HOST_VISIBLE memory available, also its presence signals vkd3d-proton that device is non-UMA, which we may need to force for d3d12 traces compatibility purpose.",
++        B("tu_expose_device_local_only_memory_type", True,
++          "Expose an extra DEVICE_LOCAL-only memory type for native Vulkan apps (e.g. FidelityFX/FSR2); API translation layers and emulators keep the all-HOST_VISIBLE UMA list.",
+           c_name="expose_device_local_only_memory_type"),
+         B("tu_restrict_subgroup_size_64", False,
+           "Restrict subgroup size to 64 (instead of a max of 128) to work around games assuming desktop GPU 32/64 sizes",

@@ -1,0 +1,131 @@
+From: Turnip Duo
+Subject: ir3/legalize: skip redundant regmask_get sync probes once SS/SY are set
+
+ir3_required_sync_flags() is a pure query returning IR3_INSTR_SS | IR3_INSTR_SY
+and ranks #17 in real gameplay PGO (402M hits). Short-circuit regmask_get()
+probes for flags already set and exit early once both SS and SY are required.
+---
+diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
+index 797a604..01606d1 100644
+--- a/src/freedreno/ir3/ir3_legalize.c
++++ b/src/freedreno/ir3/ir3_legalize.c
+@@ -99,6 +99,9 @@ ir3_required_sync_flags(struct ir3_legalize_state *state,
+       flags |= IR3_INSTR_SY;
+    }
+ 
++   if (flags == (IR3_INSTR_SS | IR3_INSTR_SY))
++      return flags;
++
+    /* NOTE: consider dst register too.. it could happen that
+     * texture sample instruction (for example) writes some
+     * components which are unused.  A subsequent instruction
+@@ -116,80 +119,66 @@ ir3_required_sync_flags(struct ir3_legalize_state *state,
+          continue;
+ 
+       if (is_reg_gpr(reg)) {
+-
+-         /* TODO: we probably only need (ss) for alu
+-          * instr consuming sfu result.. need to make
+-          * some tests for both this and (sy)..
+-          */
+-         if (regmask_get(&state->needs_ss, reg)) {
+-            flags |= IR3_INSTR_SS;
+-         }
+-
+-         /* There is a fast feedback path for scalar ALU instructions which
+-          * only takes 1 cycle of latency, similar to the normal 3 cycle
+-          * latency path for ALU instructions. For this fast path the
+-          * producer and consumer must use the same register size (i.e. no
+-          * writing a full register and then reading half of it or vice
+-          * versa). If we don't hit this path, either because of a mismatched
+-          * size or a read via the regular ALU, then the write latency is
+-          * variable and we must use (ss) to wait for the scalar ALU. This is
+-          * different from the fixed 6 cycle latency for mismatched vector
+-          * ALU accesses.
+-          */
+-         if (n_is_scalar_alu) {
+-            /* Check if we have a mismatched size RaW dependency */
+-            if (regmask_get((reg->flags & IR3_REG_HALF)
+-                               ? &state->needs_ss_scalar_half
+-                               : &state->needs_ss_scalar_full,
+-                            reg)) {
+-               flags |= IR3_INSTR_SS;
+-            }
+-         } else {
+-            /* check if we have a scalar -> vector RaW dependency */
+-            if (regmask_get(&state->needs_ss_scalar_half, reg) ||
+-                regmask_get(&state->needs_ss_scalar_full, reg)) {
++         if (!(flags & IR3_INSTR_SS)) {
++            if (regmask_get(&state->needs_ss, reg)) {
+                flags |= IR3_INSTR_SS;
++            } else if (n_is_scalar_alu) {
++               /* Check if we have a mismatched size RaW dependency */
++               if (regmask_get((reg->flags & IR3_REG_HALF)
++                                  ? &state->needs_ss_scalar_half
++                                  : &state->needs_ss_scalar_full,
++                               reg)) {
++                  flags |= IR3_INSTR_SS;
++               }
++            } else {
++               /* check if we have a scalar -> vector RaW dependency */
++               if (regmask_get(&state->needs_ss_scalar_half, reg) ||
++                   regmask_get(&state->needs_ss_scalar_full, reg)) {
++                  flags |= IR3_INSTR_SS;
++               }
+             }
+          }
+ 
+-         if (regmask_get(&state->needs_sy, reg)) {
++         if (!(flags & IR3_INSTR_SY) && regmask_get(&state->needs_sy, reg)) {
+             flags |= IR3_INSTR_SY;
+          }
+       } else if ((reg->flags & IR3_REG_CONST)) {
+          if (reg->flags & IR3_REG_RELATIV) {
+-            /* Since we don't know which const reg is accessed, add sync flags
+-             * if any const reg need them.
+-             */
+-            if (!BITSET_IS_EMPTY(state->needs_ss_for_const)) {
++            if (!(flags & IR3_INSTR_SS) && !BITSET_IS_EMPTY(state->needs_ss_for_const)) {
+                flags |= IR3_INSTR_SS;
+             }
+-            if (!BITSET_IS_EMPTY(state->needs_sy_for_const)) {
++            if (!(flags & IR3_INSTR_SY) && !BITSET_IS_EMPTY(state->needs_sy_for_const)) {
+                flags |= IR3_INSTR_SY;
+             }
+          } else {
+-            if (BITSET_TEST(state->needs_ss_for_const, reg->num)) {
++            if (!(flags & IR3_INSTR_SS) && BITSET_TEST(state->needs_ss_for_const, reg->num)) {
+                flags |= IR3_INSTR_SS;
+             }
+-            if (BITSET_TEST(state->needs_sy_for_const, reg->num)) {
++            if (!(flags & IR3_INSTR_SY) && BITSET_TEST(state->needs_sy_for_const, reg->num)) {
+                flags |= IR3_INSTR_SY;
+             }
+          }
+       } else if (!(reg->flags & (IR3_REG_IMMED | IR3_REG_RT))) {
+-         if (regmask_get(&state->needs_ss, reg)) {
++         if (!(flags & IR3_INSTR_SS) && regmask_get(&state->needs_ss, reg)) {
+             flags |= IR3_INSTR_SS;
+          }
+       }
++
++      if (flags == (IR3_INSTR_SS | IR3_INSTR_SY))
++         return flags;
+    }
+ 
+    foreach_dst (reg, n) {
+       if (reg->flags & (IR3_REG_RT | IR3_REG_DUMMY))
+          continue;
+-      if (needs_sy_war(state, reg)) {
++      if (!(flags & IR3_INSTR_SY) && needs_sy_war(state, reg)) {
+          flags |= IR3_INSTR_SY;
+       }
+-      if (needs_ss_war(state, reg, n_is_scalar_alu, flags)) {
++      if (!(flags & IR3_INSTR_SS) && needs_ss_war(state, reg, n_is_scalar_alu, flags)) {
+          flags |= IR3_INSTR_SS;
+       }
++      if (flags == (IR3_INSTR_SS | IR3_INSTR_SY))
++         return flags;
+    }
+ 
+    return flags;

@@ -1,0 +1,327 @@
+From: rusmitkov <rusmitkov@gmail.com>
+Subject: tu: fix A7xx generic clear after load and hoist generic clear setup
+
+1. Restrict generic clear to render passes without attachment loads, preventing
+   previous-pass content bands from leaking into cleared attachments on A7xx
+   when passes are chained without barriers.
+2. Hoist format, write-mask, resolve-group IDs, and single-plane clear setup
+   out of multi-rect and multi-layer generic clear loops.
+
+Based on: Mesa MR !47617
+---
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index e4f18ca..c704734 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -2411,6 +2411,27 @@ event_blit_run(struct tu_cmd_buffer *cmd,
+    tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_RESOLVE);
+ }
+ 
++static void
++tu7_generic_layer_clear_setup(struct tu_cmd_buffer *cmd,
++                              struct tu_cs *cs,
++                              uint32_t buffer_id,
++                              enum pipe_format format,
++                              uint8_t clear_mask,
++                              const VkClearValue *value,
++                              uint32_t a)
++{
++   const struct tu_render_pass_attachment *att =
++      &cmd->state.pass->attachments[a];
++
++   uint32_t clear_vals[4] = {};
++   pack_blit_event_clear_value(value, format, clear_vals);
++
++   tu_cs_emit_pkt4(cs, REG_A6XX_RB_RESOLVE_CLEAR_COLOR_DW0, 4);
++   tu_cs_emit_array(cs, clear_vals, 4);
++
++   event_blit_setup(cs, buffer_id, att, BLIT_EVENT_CLEAR, clear_mask);
++}
++
+ static void
+ tu7_generic_layer_clear(struct tu_cmd_buffer *cmd,
+                         struct tu_cs *cs,
+@@ -2420,23 +2441,66 @@ tu7_generic_layer_clear(struct tu_cmd_buffer *cmd,
+                         bool separate_stencil,
+                         uint32_t layer,
+                         const VkClearValue *value,
+-                        uint32_t a)
++                        uint32_t a,
++                        bool emit_setup)
+ {
+    const struct tu_render_pass_attachment *att =
+       &cmd->state.pass->attachments[a];
+    const struct tu_image_view *iview = cmd->state.attachments[a];
+    const struct fdl6_view *fdl_view = tu_image_view_fdl_view(iview, separate_stencil);
+ 
+-   uint32_t clear_vals[4] = {};
+-   pack_blit_event_clear_value(value, format, clear_vals);
+-
+-   tu_cs_emit_pkt4(cs, REG_A6XX_RB_RESOLVE_CLEAR_COLOR_DW0, 4);
+-   tu_cs_emit_array(cs, clear_vals, 4);
++   if (emit_setup) {
++      tu7_generic_layer_clear_setup(cmd, cs, buffer_id, format, clear_mask,
++                                    value, a);
++   }
+ 
+-   event_blit_setup(cs, buffer_id, att, BLIT_EVENT_CLEAR, clear_mask);
+    event_blit_run<A7XX>(cmd, cs, att, fdl_view, layer, separate_stencil);
+ }
+ 
++template <chip CHIP>
++static uint32_t
++tu_resolve_group_include_buffer(struct tu_resolve_group *resolve_group,
++                                VkFormat format);
++
++struct tu7_generic_clear_state {
++   enum pipe_format format;
++   uint8_t clear_mask;
++   uint32_t buffer_id;
++   uint32_t stencil_buffer_id;
++   bool separate_depth_stencil;
++};
++
++/* Resolve-group IDs are constant for one attachment and aspect mask. */
++static struct tu7_generic_clear_state
++tu7_generic_clear_state_init(struct tu_resolve_group *resolve_group,
++                             const struct tu_render_pass_attachment *att,
++                             VkImageAspectFlags aspect_mask)
++{
++   struct tu7_generic_clear_state state = {
++      .format = vk_format_to_pipe_format(att->format),
++      .separate_depth_stencil = att->format == VK_FORMAT_D32_SFLOAT_S8_UINT,
++   };
++
++   state.clear_mask =
++      aspect_write_mask_generic_clear(state.format, aspect_mask);
++
++   if (state.separate_depth_stencil) {
++      if (aspect_mask & VK_IMAGE_ASPECT_DEPTH_BIT) {
++         state.buffer_id = tu_resolve_group_include_buffer<A7XX>(
++            resolve_group, VK_FORMAT_D32_SFLOAT);
++      }
++      if (aspect_mask & VK_IMAGE_ASPECT_STENCIL_BIT) {
++         state.stencil_buffer_id = tu_resolve_group_include_buffer<A7XX>(
++            resolve_group, VK_FORMAT_S8_UINT);
++      }
++   } else {
++      state.buffer_id =
++         tu_resolve_group_include_buffer<A7XX>(resolve_group, att->format);
++   }
++
++   return state;
++}
++
+ 
+ 
+ /* Copies/fills/updates for buffers are happening through CCU but need
+@@ -5378,8 +5442,7 @@ static void
+ tu7_clear_attachment_generic_single_rect(
+    struct tu_cmd_buffer *cmd,
+    struct tu_cs *cs,
+-   struct tu_resolve_group *resolve_group,
+-   const struct tu_render_pass_attachment *att,
++   const struct tu7_generic_clear_state *clear_state,
+    const VkClearAttachment *clear_att,
+    uint32_t a,
+    const VkClearRect *rect)
+@@ -5412,11 +5475,15 @@ tu7_clear_attachment_generic_single_rect(
+ 
+    auto value = &clear_att->clearValue;
+ 
+-   enum pipe_format format = vk_format_to_pipe_format(att->format);
++   /* Single-plane clears share the clear color and event setup across layers. */
++   if (!clear_state->separate_depth_stencil) {
++      tu7_generic_layer_clear_setup(cmd, cs, clear_state->buffer_id,
++                                    clear_state->format,
++                                    clear_state->clear_mask, value, a);
++   }
++
+    for_each_layer(i, subpass->multiview_mask, rect->layerCount) {
+       uint32_t layer = i + rect->baseArrayLayer;
+-      uint32_t mask =
+-         aspect_write_mask_generic_clear(format, clear_att->aspectMask);
+ 
+       if (cmd->state.fdm_enabled && (subpass->multiview_mask ||
+                                      cmd->state.fdm_per_layer)) {
+@@ -5429,20 +5496,23 @@ tu7_clear_attachment_generic_single_rect(
+                                          fdm_apply_gmem_clear_coords, state);
+       }
+ 
+-      if (att->format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
++      if (clear_state->separate_depth_stencil) {
+          if (clear_att->aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) {
+-            uint32_t buffer_id = tu_resolve_group_include_buffer<A7XX>(resolve_group, VK_FORMAT_D32_SFLOAT);
+-            tu7_generic_layer_clear(cmd, cs, buffer_id, PIPE_FORMAT_Z32_FLOAT, mask,
+-                                    false, layer, value, a);
++            tu7_generic_layer_clear(cmd, cs, clear_state->buffer_id,
++                                    PIPE_FORMAT_Z32_FLOAT,
++                                    clear_state->clear_mask, false, layer,
++                                    value, a, true);
+          }
+          if (clear_att->aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) {
+-            uint32_t buffer_id = tu_resolve_group_include_buffer<A7XX>(resolve_group, VK_FORMAT_S8_UINT);
+-            tu7_generic_layer_clear(cmd, cs, buffer_id, PIPE_FORMAT_S8_UINT, mask, true,
+-                                    layer, value, a);
++            tu7_generic_layer_clear(cmd, cs, clear_state->stencil_buffer_id,
++                                    PIPE_FORMAT_S8_UINT,
++                                    clear_state->clear_mask, true, layer,
++                                    value, a, true);
+          }
+       } else {
+-         uint32_t buffer_id = tu_resolve_group_include_buffer<A7XX>(resolve_group, att->format);
+-         tu7_generic_layer_clear(cmd, cs, buffer_id, format, mask, false, layer, value, a);
++         tu7_generic_layer_clear(cmd, cs, clear_state->buffer_id,
++                                 clear_state->format, clear_state->clear_mask,
++                                 false, layer, value, a, false);
+       }
+    }
+ 
+@@ -5495,9 +5565,12 @@ tu_clear_attachments_generic(struct tu_cmd_buffer *cmd,
+          const struct tu_image_view *iview = cmd->state.attachments[a];
+          trace_start_generic_clear(&cmd->rp_trace, cs, cmd, att->format,
+                                    iview->view.ubwc_enabled, att->samples);
++         struct tu7_generic_clear_state state =
++            tu7_generic_clear_state_init(&resolve_group, att,
++                                         pAttachments[i].aspectMask);
+          for (unsigned j = 0; j < rectCount; j++) {
+             tu7_clear_attachment_generic_single_rect(
+-               cmd, cs, &resolve_group, att, &pAttachments[i], a, &pRects[j]);
++               cmd, cs, &state, &pAttachments[i], a, &pRects[j]);
+          }
+          trace_end_generic_clear(&cmd->rp_trace, cs);
+       }
+@@ -5533,7 +5606,7 @@ tu_CmdClearAttachments(VkCommandBuffer commandBuffer,
+       tu_lrz_disable_during_renderpass<CHIP>(cmd, "CmdClearAttachments");
+    }
+ 
+-   if (cmd->device->physical_device->info->props.has_generic_clear &&
++   if (cmd->state.pass->generic_clear &&
+        /* Both having predication and not knowing layout could be solved
+         * by cs patching, which is exactly what prop driver is doing.
+         * We don't implement it because we don't expect a reasonable impact.
+@@ -5703,11 +5776,18 @@ tu7_generic_clear_attachment(struct tu_cmd_buffer *cmd,
+    trace_start_generic_clear(&cmd->rp_trace, cs, cmd, att->format,
+                              tu_image_view_fdl_view(iview, false)->ubwc_enabled, att->samples);
+ 
+-   enum pipe_format format = vk_format_to_pipe_format(att->format);
++   struct tu7_generic_clear_state clear_state =
++      tu7_generic_clear_state_init(resolve_group, att, att->clear_mask);
++
++   /* As above, single-plane clear setup is layer-invariant. */
++   if (!clear_state.separate_depth_stencil) {
++      tu7_generic_layer_clear_setup(cmd, cs, clear_state.buffer_id,
++                                    clear_state.format, clear_state.clear_mask,
++                                    value, a);
++   }
++
+    for_each_layer(i, att->used_views, cmd->state.framebuffer->layers) {
+       uint32_t layer = i;
+-      uint32_t mask =
+-         aspect_write_mask_generic_clear(format, att->clear_mask);
+       if (cmd->state.fdm_enabled) {
+          struct apply_gmem_clear_coords_state state = {
+             .view = layer,
+@@ -5720,20 +5800,23 @@ tu7_generic_clear_attachment(struct tu_cmd_buffer *cmd,
+       } else if (per_layer_render_area) {
+          tu6_emit_blit_scissor(cmd, cs, layer, false);
+       }
+-      if (att->format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
++      if (clear_state.separate_depth_stencil) {
+          if (att->clear_mask & VK_IMAGE_ASPECT_DEPTH_BIT) {
+-            uint32_t buffer_id = tu_resolve_group_include_buffer<A7XX>(resolve_group, VK_FORMAT_D32_SFLOAT);
+-            tu7_generic_layer_clear(cmd, cs, buffer_id, PIPE_FORMAT_Z32_FLOAT, mask,
+-                                    false, layer, value, a);
++            tu7_generic_layer_clear(cmd, cs, clear_state.buffer_id,
++                                    PIPE_FORMAT_Z32_FLOAT,
++                                    clear_state.clear_mask, false, layer,
++                                    value, a, true);
+          }
+          if (att->clear_mask & VK_IMAGE_ASPECT_STENCIL_BIT) {
+-            uint32_t buffer_id = tu_resolve_group_include_buffer<A7XX>(resolve_group, VK_FORMAT_S8_UINT);
+-            tu7_generic_layer_clear(cmd, cs, buffer_id, PIPE_FORMAT_S8_UINT, mask, true,
+-                                    layer, value, a);
++            tu7_generic_layer_clear(cmd, cs, clear_state.stencil_buffer_id,
++                                    PIPE_FORMAT_S8_UINT,
++                                    clear_state.clear_mask, true, layer,
++                                    value, a, true);
+          }
+       } else {
+-         uint32_t buffer_id = tu_resolve_group_include_buffer<A7XX>(resolve_group, att->format);
+-         tu7_generic_layer_clear(cmd, cs, buffer_id, format, mask, false, layer, value, a);
++         tu7_generic_layer_clear(cmd, cs, clear_state.buffer_id,
++                                 clear_state.format, clear_state.clear_mask,
++                                 false, layer, value, a, false);
+       }
+    }
+ 
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 52f7e1b..9752e7b 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -7569,7 +7569,7 @@ tu_emit_subpass_begin_gmem(struct tu_cmd_buffer *cmd, struct tu_resolve_group *r
+                                     cond_load_allowed, true);
+    }
+ 
+-   if (!cmd->device->physical_device->info->props.has_generic_clear) {
++   if (!cmd->state.pass->generic_clear) {
+       /* Emit gmem clears that are first used in this subpass. */
+       emitted_scissor = false;
+       for (uint32_t i = 0; i < cmd->state.pass->attachment_count; ++i) {
+@@ -7598,8 +7598,7 @@ template <chip CHIP>
+ static void
+ tu_emit_subpass_begin_sysmem(struct tu_cmd_buffer *cmd)
+ {
+-   if (cmd->device->physical_device->info->props.has_generic_clear &&
+-       !cmd->state.subpass->unresolve_count)
++   if (cmd->state.pass->generic_clear && !cmd->state.subpass->unresolve_count)
+       return;
+ 
+    struct tu_cs *cs = &cmd->draw_cs;
+@@ -7803,7 +7802,7 @@ tu_emit_subpass_begin(struct tu_cmd_buffer *cmd)
+    tu_emit_subpass_custom_resolve<CHIP>(cmd);
+    tu_emit_subpass_begin_gmem<CHIP>(cmd, &resolve_group);
+    tu_emit_subpass_begin_sysmem<CHIP>(cmd);
+-   if (cmd->device->physical_device->info->props.has_generic_clear) {
++   if (cmd->state.pass->generic_clear) {
+       tu7_emit_subpass_clear(cmd, &resolve_group);
+    }
+ 
+diff --git a/src/freedreno/vulkan/tu_pass.cc b/src/freedreno/vulkan/tu_pass.cc
+index c465e09..166f4ac 100644
+--- a/src/freedreno/vulkan/tu_pass.cc
++++ b/src/freedreno/vulkan/tu_pass.cc
+@@ -622,10 +622,19 @@ static void
+ tu_render_pass_cond_config(struct tu_device *device,
+                            struct tu_render_pass *pass)
+ {
++   /* Generic clear is only safe when no attachment is loaded. */
++   bool generic_clear = device->physical_device->info->props.has_generic_clear;
++   for (uint32_t i = 0; i < pass->attachment_count; i++) {
++      struct tu_render_pass_attachment *att = &pass->attachments[i];
++      if (att->load || att->load_stencil)
++         generic_clear = false;
++   }
++   pass->generic_clear = generic_clear;
++
+    /* With generic clears CmdClearAttachments isn't a draw and doesn't
+     * contribute to bin's geometry.
+     */
+-   if (device->physical_device->info->props.has_generic_clear)
++   if (pass->generic_clear)
+       return;
+ 
+    for (uint32_t i = 0; i < pass->attachment_count; i++) {
+diff --git a/src/freedreno/vulkan/tu_pass.h b/src/freedreno/vulkan/tu_pass.h
+index 55dbbca..4cbb9ec 100644
+--- a/src/freedreno/vulkan/tu_pass.h
++++ b/src/freedreno/vulkan/tu_pass.h
+@@ -166,6 +166,8 @@ struct tu_render_pass
+    struct tu_subpass_attachment *subpass_attachments;
+ 
+    struct tu_render_pass_attachment *attachments;
++   /* Use the generic clear for clears in this pass. */
++   bool generic_clear;
+    bool has_cond_load_store;
+    bool has_fdm;
+    bool allow_ib2_skipping;

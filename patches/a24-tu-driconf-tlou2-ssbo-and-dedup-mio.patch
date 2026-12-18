@@ -1,0 +1,21 @@
+From: Upstream Mesa (MR !47614) & Turnip Duo
+Subject: tu: enable SSBO emulation for The Last of Us Part II Remastered and drop duplicate mio.exe
+
+Add The Last of Us Part II Remastered (tlou-ii.exe) SSBO emulation entry from
+Mesa MR !47614 and remove the duplicate MIO: Memories in Orbit entry that is
+already present upstream.
+---
+diff --git a/src/freedreno/vulkan/00-turnip-defaults.conf b/src/freedreno/vulkan/00-turnip-defaults.conf
+index b7d40dc..5242409 100644
+--- a/src/freedreno/vulkan/00-turnip-defaults.conf
++++ b/src/freedreno/vulkan/00-turnip-defaults.conf
+@@ -184,8 +184,7 @@
+         <application name="UNCHARTED: Legacy of Thieves Collection" application_name_match="^(u4|tll)(-l)?[.]exe$">
+             <option name="tu_enable_ssbo_emulation" value="true" />
+         </application>
+-        <application name="MIO: Memories in Orbit" application_name_match="^mio[.]exe$">
+-            <!-- 650 MB mesh buffer read through >128 MiB SSBO views on A7xx -->
++        <application name="The Last of Us Part II Remastered" application_name_match="tlou-ii[.]exe">
+             <option name="tu_enable_ssbo_emulation" value="true" />
+         </application>
+         <application name="Metal Gear Solid 4" application_name_match="mgs4.exe">
