@@ -1,0 +1,148 @@
+From: Turnip Duo v15.1
+Subject: tu: scope a06 feedback-loop WFI flush to PCSX2/ARMSX2 and restore UMA memory-type default
+
+1. Patch a06 emitted CCU_CLEAN_COLOR + CACHE_INVALIDATE + WAIT_FOR_IDLE before
+   every draw declaring attachment feedback loops globally (affecting Peanuts
+   Native, Dolphin, Cemu, etc.). Scope it behind driconf tu_feedback_loop_flush
+   (default false, enabled for ^(PCSX2|ARMSX2); TU_FEEDBACK_LOOP_FLUSH=0|1
+   override).
+2. Patch a13 flipped tu_expose_device_local_only_memory_type to default true
+   with an emulator blacklist that omitted Cemu. Restore default false and
+   explicit upstream opt-in for Red Dead Redemption 2 so all emulators and
+   translation layers unconditionally keep all-HOST_VISIBLE UMA memory types.
+---
+diff --git a/src/freedreno/vulkan/tu_drirc_gen.py b/src/freedreno/vulkan/tu_drirc_gen.py
+--- a/src/freedreno/vulkan/tu_drirc_gen.py
++++ b/src/freedreno/vulkan/tu_drirc_gen.py
+@@ -105,8 +105,8 @@
+         B("tu_override_uncached_as_cache_coherent", False,
+           "Replaces uncached-host allocations with cached-coherent-host when possible. Only useful under x86 emulation where memory accesses tend to be atomic",
+           c_name="override_uncached_as_cache_coherent"),
+-        B("tu_expose_device_local_only_memory_type", True,
+-          "Expose an extra DEVICE_LOCAL-only memory type for native Vulkan apps (e.g. FidelityFX/FSR2); API translation layers and emulators keep the all-HOST_VISIBLE UMA list.",
++        B("tu_expose_device_local_only_memory_type", False,
++          "Expose an extra DEVICE_LOCAL-only memory type. Some applications may unconditionally expect non-HOST_VISIBLE memory available, also its presence signals vkd3d-proton that device is non-UMA, which we may need to force for d3d12 traces compatibility purpose.",
+           c_name="expose_device_local_only_memory_type"),
+         B("tu_restrict_subgroup_size_64", False,
+           "Restrict subgroup size to 64 (instead of a max of 128) to work around games assuming desktop GPU 32/64 sizes",
+@@ -117,6 +117,9 @@
+         B("tu_threaded_submit", False,
+           "Submit KGSL GPU commands from the runtime queue thread to hide GMU IFPC wakeups",
+           c_name="threaded_submit"),
++        B("tu_feedback_loop_flush", False,
++          "Emit CCU color clean + UCHE invalidate + WFI before draws with declared attachment feedback loops on A7xx (needed for PCSX2/ARMSX2)",
++          c_name="feedback_loop_flush"),
+         B("tu_second_graphics_queue", False,
+           "Offer a second graphics queue with a kernel context of its own. Only on KGSL, and not together with tu_emulate_second_queue",
+           c_name="second_graphics_queue"),
+diff --git a/src/freedreno/vulkan/00-turnip-defaults.conf b/src/freedreno/vulkan/00-turnip-defaults.conf
+--- a/src/freedreno/vulkan/00-turnip-defaults.conf
++++ b/src/freedreno/vulkan/00-turnip-defaults.conf
+@@ -62,12 +62,6 @@
+             <!-- Many Unreal Engine 5 games require tu_enable_ssbo_emulation -->
+             <option name="tu_enable_ssbo_emulation" value="true" />
+         </engine>
+-        <engine engine_name_match="DXVK|vkd3d|mesa zink|ANGLE|android framework|^(Eden|yuzu|citron|sudachi|suyu)( .*)?$|^nxnative$|^(Citra|Azahar|PCSX2|ARMSX2|ARMSX3|RPCS3|Dolphin|PPSSPP|Vita3K)">
+-            <!-- Keep all-HOST_VISIBLE UMA memory types for API translation
+-                 layers and console emulators so they do not treat Adreno as a
+-                 discrete GPU with staging copies. -->
+-            <option name="tu_expose_device_local_only_memory_type" value="false" />
+-        </engine>
+         <engine engine_name_match="ANGLE">
+             <!--
+                ANGLE uses customBorderColorWithoutFormat on D24S8 and doesn't check
+@@ -82,8 +76,10 @@
+         </engine>
+         <engine engine_name_match="^(PCSX2|ARMSX2)">
+             <!-- PS2 emulators submit from a single GS thread that frequently
+-                 hits KGSL GMU IFPC wakeups; threaded submit hides the stall. -->
++                 hits KGSL GMU IFPC wakeups; threaded submit hides the stall.
++                 ARMSX2 also relies on driver-side feedback-loop flushing. -->
+             <option name="tu_threaded_submit" value="true" />
++            <option name="tu_feedback_loop_flush" value="true" />
+         </engine>
+         <engine engine_name_match="^(ARMSX3|RPCS3)$">
+             <!-- ARMSX3/RPCS3 records async texture uploads on a second
+@@ -187,6 +183,10 @@
+         <application name="The Last of Us Part II Remastered" application_name_match="tlou-ii[.]exe">
+             <option name="tu_enable_ssbo_emulation" value="true" />
+         </application>
++        <application name="Red Dead Redemption 2" application_name_match="Red Dead Redemption 2">
++            <!-- RDR2 native Vulkan FSR2 requires a non-HOST_VISIBLE DEVICE_LOCAL memory type. -->
++            <option name="tu_expose_device_local_only_memory_type" value="true" />
++        </application>
+         <application name="Metal Gear Solid 4" application_name_match="mgs4.exe">
+              <!-- MGS4 with DX12 uses DGC for shadows and some menu text. It seems to have some workarounds for AMD.
+                   TODO: Remove this when/if we add support for DGC.
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -556,6 +556,7 @@
+ 
+    bool use_z24uint_s8uint;
+    bool use_lrz;
++   bool feedback_loop_flush;
+ 
+    struct fd_rd_output rd_output;
+ 
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3045,6 +3045,9 @@
+                              physical_device->instance->drirc.misc.threaded_submit))
+       device->vk.submit_mode = VK_QUEUE_SUBMIT_MODE_THREADED;
+ 
++   device->feedback_loop_flush =
++      debug_get_bool_option("TU_FEEDBACK_LOOP_FLUSH",
++                            physical_device->instance->drirc.misc.feedback_loop_flush);
+    device->instance = physical_device->instance;
+    device->physical_device = physical_device;
+    device->device_idx = device->physical_device->device_count++;
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -9705,25 +9705,26 @@
+    if (cmd->state.dirty & TU_CMD_DIRTY_FS)
+       tu_flush_dynamic_input_attachments<CHIP>(cmd);
+ 
+-   if (unlikely((dyn_dirty &&
+-                 BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
+-                             MESA_VK_DYNAMIC_ATTACHMENT_FEEDBACK_LOOP_ENABLE)) ||
+-                (cmd->state.dirty & TU_CMD_DIRTY_DRAW_STATE))) {
+-      cmd->state.dynamic_feedback_loops =
+-         cmd->vk.dynamic_graphics_state.feedback_loops;
+-   }
+-
+-   /* ARMSX2 feedback-loop coherency on a7xx: flush color CCU + UCHE + WFI
+-    * before draws that declare an attachment feedback loop so emulators can
+-    * omit per-draw color->FS barriers. Overlapping primitives within one draw
+-    * remain governed by raster_order_attachment_access.
++   /* ARMSX2 feedback-loop coherency on a7xx (scoped via driconf
++    * tu_feedback_loop_flush / TU_FEEDBACK_LOOP_FLUSH): flush color CCU +
++    * UCHE + WFI before draws declaring an attachment feedback loop without
++    * adding stalls to other emulators such as Peanuts Native / Dolphin / Cemu.
+     */
+-   if (CHIP == A7XX &&
+-       unlikely((cmd->state.dynamic_feedback_loops |
+-                 cmd->state.pipeline_feedback_loops) != 0))
+-      cmd->state.renderpass_cache.flush_bits |=
+-         TU_CMD_FLAG_CCU_CLEAN_COLOR | TU_CMD_FLAG_CACHE_INVALIDATE |
+-         TU_CMD_FLAG_WAIT_FOR_IDLE;
++   if (CHIP == A7XX && unlikely(cmd->device->feedback_loop_flush)) {
++      if (unlikely((dyn_dirty &&
++                    BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
++                                MESA_VK_DYNAMIC_ATTACHMENT_FEEDBACK_LOOP_ENABLE)) ||
++                   (cmd->state.dirty & TU_CMD_DIRTY_DRAW_STATE))) {
++         cmd->state.dynamic_feedback_loops =
++            cmd->vk.dynamic_graphics_state.feedback_loops;
++      }
++
++      if (unlikely((cmd->state.dynamic_feedback_loops |
++                    cmd->state.pipeline_feedback_loops) != 0))
++         cmd->state.renderpass_cache.flush_bits |=
++            TU_CMD_FLAG_CCU_CLEAN_COLOR | TU_CMD_FLAG_CACHE_INVALIDATE |
++            TU_CMD_FLAG_WAIT_FOR_IDLE;
++   }
+ 
+    tu_emit_cache_flush_renderpass<CHIP>(cmd);
+ 

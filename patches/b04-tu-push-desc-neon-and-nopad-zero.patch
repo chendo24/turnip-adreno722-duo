@@ -1,0 +1,229 @@
+From: Turnip Duo v15.1
+Subject: tu: NEON single-load push-descriptor compare-and-copy and UBO pad check
+
+Targets PGO hotspot #2 (tu_update_push_descriptor_set, 1.644B):
+- Uses single-load AArch64 NEON 64B/16B compare-and-copy helpers when
+  !changed so unchanged descriptors are never written and changed ones are
+  loaded only once (no memcmp + memcpy double load), while preserving the
+  changed short-circuit for subsequent bindings.
+- Skips redundant tail-pad memset on unchanged UBO descriptors when !changed.
+---
+diff --git a/src/freedreno/vulkan/tu_descriptor_set.cc b/src/freedreno/vulkan/tu_descriptor_set.cc
+--- a/src/freedreno/vulkan/tu_descriptor_set.cc
++++ b/src/freedreno/vulkan/tu_descriptor_set.cc
+@@ -1670,6 +1670,102 @@
+  *   actually changed, skipping sub_cs allocation + WC memcpy + bindless
+  *   invalidation on duplicate pushes.
+  */
++
++#if defined(__aarch64__)
++#include <arm_neon.h>
++
++static inline bool
++tu_push_cmp_copy_64b(uint32_t *dst, const uint32_t *src)
++{
++   uint32x4_t s0 = vld1q_u32(src + 0);
++   uint32x4_t s1 = vld1q_u32(src + 4);
++   uint32x4_t s2 = vld1q_u32(src + 8);
++   uint32x4_t s3 = vld1q_u32(src + 12);
++   uint32x4_t d0 = vld1q_u32(dst + 0);
++   uint32x4_t d1 = vld1q_u32(dst + 4);
++   uint32x4_t d2 = vld1q_u32(dst + 8);
++   uint32x4_t d3 = vld1q_u32(dst + 12);
++   uint32x4_t diff = vorrq_u32(
++      vorrq_u32(veorq_u32(s0, d0), veorq_u32(s1, d1)),
++      vorrq_u32(veorq_u32(s2, d2), veorq_u32(s3, d3)));
++   if (vmaxvq_u32(diff) == 0)
++      return false;
++   vst1q_u32(dst + 0, s0);
++   vst1q_u32(dst + 4, s1);
++   vst1q_u32(dst + 8, s2);
++   vst1q_u32(dst + 12, s3);
++   return true;
++}
++
++static inline bool
++tu_push_cmp_copy_16b_zero_pad(uint32_t *dst, const uint32_t *src)
++{
++   uint32x4_t z = vdupq_n_u32(0);
++   uint32x4_t s0 = vld1q_u32(src);
++   uint32x4_t d0 = vld1q_u32(dst + 0);
++   uint32x4_t d1 = vld1q_u32(dst + 4);
++   uint32x4_t d2 = vld1q_u32(dst + 8);
++   uint32x4_t d3 = vld1q_u32(dst + 12);
++   uint32x4_t diff = vorrq_u32(
++      vorrq_u32(veorq_u32(s0, d0), d1),
++      vorrq_u32(d2, d3));
++   if (vmaxvq_u32(diff) == 0)
++      return false;
++   vst1q_u32(dst + 0, s0);
++   vst1q_u32(dst + 4, z);
++   vst1q_u32(dst + 8, z);
++   vst1q_u32(dst + 12, z);
++   return true;
++}
++
++static inline bool
++tu_push_cmp_zero_64b(uint32_t *dst)
++{
++   uint32x4_t d0 = vld1q_u32(dst + 0);
++   uint32x4_t d1 = vld1q_u32(dst + 4);
++   uint32x4_t d2 = vld1q_u32(dst + 8);
++   uint32x4_t d3 = vld1q_u32(dst + 12);
++   if (vmaxvq_u32(vorrq_u32(vorrq_u32(d0, d1), vorrq_u32(d2, d3))) == 0)
++      return false;
++   uint32x4_t z = vdupq_n_u32(0);
++   vst1q_u32(dst + 0, z);
++   vst1q_u32(dst + 4, z);
++   vst1q_u32(dst + 8, z);
++   vst1q_u32(dst + 12, z);
++   return true;
++}
++#else
++static inline bool
++tu_push_cmp_copy_64b(uint32_t *dst, const uint32_t *src)
++{
++   if (memcmp(dst, src, 64) == 0)
++      return false;
++   memcpy(dst, src, 64);
++   return true;
++}
++
++static inline bool
++tu_push_cmp_copy_16b_zero_pad(uint32_t *dst, const uint32_t *src)
++{
++   static const uint32_t zeros[12] = {0};
++   if (memcmp(dst, src, 16) == 0 && memcmp(dst + 4, zeros, 48) == 0)
++      return false;
++   memcpy(dst, src, 16);
++   memset(dst + 4, 0, 48);
++   return true;
++}
++
++static inline bool
++tu_push_cmp_zero_64b(uint32_t *dst)
++{
++   static const uint32_t zeros[16] = {0};
++   if (memcmp(dst, zeros, 64) == 0)
++      return false;
++   memset(dst, 0, 64);
++   return true;
++}
++#endif
++
+ template <chip CHIP>
+ bool
+ tu_update_push_descriptor_set(const struct tu_device *device,
+@@ -1719,7 +1815,10 @@
+             if (changed || ptr[0] != d0 || ptr[1] != d1) {
+                ptr[0] = d0;
+                ptr[1] = d1;
+-               memset(ptr + 2, 0, (FDL6_TEX_CONST_DWORDS - 2) * sizeof(uint32_t));
++               if (changed || (ptr[2] | ptr[3] | ptr[4] | ptr[5] | ptr[6] | ptr[7] |
++                                   ptr[8] | ptr[9] | ptr[10] | ptr[11] | ptr[12] | ptr[13] |
++                                   ptr[14] | ptr[15]))
++                  memset(ptr + 2, 0, (FDL6_TEX_CONST_DWORDS - 2) * sizeof(uint32_t));
+                changed = true;
+             }
+             break;
+@@ -1749,10 +1848,11 @@
+          case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: {
+             const VkDescriptorImageInfo *info = writeset->pImageInfo + j;
+             if (unlikely(!info || info->imageView == VK_NULL_HANDLE)) {
+-               static const uint32_t zeros[FDL6_TEX_CONST_DWORDS] = {0};
+-               if (changed || memcmp(ptr, zeros, sizeof(zeros)) != 0) {
+-                  memset(ptr, 0, sizeof(zeros));
++               if (changed) {
++                  memset(ptr, 0, FDL6_TEX_CONST_DWORDS * 4u);
+                   changed = true;
++               } else {
++                  changed |= tu_push_cmp_zero_64b(ptr);
+                }
+             } else {
+                VK_FROM_HANDLE(tu_image_view, iview, info->imageView);
+@@ -1760,9 +1860,11 @@
+                   (dtype == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+                      ? iview->view.storage_descriptor
+                      : iview->view.descriptor;
+-               if (changed || memcmp(ptr, src, FDL6_TEX_CONST_DWORDS * 4u) != 0) {
++               if (changed) {
+                   memcpy(ptr, src, FDL6_TEX_CONST_DWORDS * 4u);
+                   changed = true;
++               } else {
++                  changed |= tu_push_cmp_copy_64b(ptr, src);
+                }
+             }
+             break;
+@@ -1770,33 +1872,39 @@
+          case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: {
+             const VkDescriptorImageInfo *info = writeset->pImageInfo + j;
+             if (unlikely(!info || info->imageView == VK_NULL_HANDLE)) {
+-               static const uint32_t zeros[FDL6_TEX_CONST_DWORDS] = {0};
+-               if (changed || memcmp(ptr, zeros, sizeof(zeros)) != 0) {
+-                  memset(ptr, 0, sizeof(zeros));
++               if (changed) {
++                  memset(ptr, 0, FDL6_TEX_CONST_DWORDS * 4u);
+                   changed = true;
++               } else {
++                  changed |= tu_push_cmp_zero_64b(ptr);
+                }
+             } else {
+                VK_FROM_HANDLE(tu_image_view, iview, info->imageView);
+                const uint32_t *src = iview->view.descriptor;
+-               if (changed || memcmp(ptr, src, FDL6_TEX_CONST_DWORDS * 4u) != 0) {
++               if (changed) {
+                   memcpy(ptr, src, FDL6_TEX_CONST_DWORDS * 4u);
+                   changed = true;
++               } else {
++                  changed |= tu_push_cmp_copy_64b(ptr, src);
+                }
+             }
+             uint32_t *sptr = ptr + FDL6_TEX_CONST_DWORDS;
+             if (likely(info && info->sampler != VK_NULL_HANDLE)) {
+                VK_FROM_HANDLE(tu_sampler, sampler, info->sampler);
+-               if (changed || memcmp(sptr, sampler->descriptor, sizeof(sampler->descriptor)) != 0) {
++               if (changed) {
+                   memcpy(sptr, sampler->descriptor, sizeof(sampler->descriptor));
+                   memset(sptr + A6XX_TEX_SAMP_DWORDS, 0,
+                          (FDL6_TEX_CONST_DWORDS - A6XX_TEX_SAMP_DWORDS) * sizeof(uint32_t));
+                   changed = true;
++               } else {
++                  changed |= tu_push_cmp_copy_16b_zero_pad(sptr, sampler->descriptor);
+                }
+             } else {
+-               static const uint32_t zeros[FDL6_TEX_CONST_DWORDS] = {0};
+-               if (changed || memcmp(sptr, zeros, sizeof(zeros)) != 0) {
+-                  memset(sptr, 0, sizeof(zeros));
++               if (changed) {
++                  memset(sptr, 0, FDL6_TEX_CONST_DWORDS * 4u);
+                   changed = true;
++               } else {
++                  changed |= tu_push_cmp_zero_64b(sptr);
+                }
+             }
+             break;
+@@ -1805,17 +1913,20 @@
+             const VkDescriptorImageInfo *info = writeset->pImageInfo + j;
+             if (likely(info && info->sampler != VK_NULL_HANDLE)) {
+                VK_FROM_HANDLE(tu_sampler, sampler, info->sampler);
+-               if (changed || memcmp(ptr, sampler->descriptor, sizeof(sampler->descriptor)) != 0) {
++               if (changed) {
+                   memcpy(ptr, sampler->descriptor, sizeof(sampler->descriptor));
+                   memset(ptr + A6XX_TEX_SAMP_DWORDS, 0,
+                          (FDL6_TEX_CONST_DWORDS - A6XX_TEX_SAMP_DWORDS) * sizeof(uint32_t));
+                   changed = true;
++               } else {
++                  changed |= tu_push_cmp_copy_16b_zero_pad(ptr, sampler->descriptor);
+                }
+             } else {
+-               static const uint32_t zeros[FDL6_TEX_CONST_DWORDS] = {0};
+-               if (changed || memcmp(ptr, zeros, sizeof(zeros)) != 0) {
+-                  memset(ptr, 0, sizeof(zeros));
++               if (changed) {
++                  memset(ptr, 0, FDL6_TEX_CONST_DWORDS * 4u);
+                   changed = true;
++               } else {
++                  changed |= tu_push_cmp_zero_64b(ptr);
+                }
+             }
+             break;

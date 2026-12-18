@@ -1,0 +1,1433 @@
+Turnip Duo 15.1 dual-build strict-aliasing parity guard on Retroid Pocket Duo.
+Local paths have been replaced with placeholders. Results and hashes are preserved.
+
+================================================================
+Turnip Duo V3-5 / V4-5 Dual-Build Parity Guard (strict vs -fno-strict-aliasing)
+Command      : <DRIVERS_ROOT>/handover/astra148/s12test/run-v35-parity-guard.sh <BUILD_ROOT>/release151_g2a/out/Turnip-Duo-v15.1.zip <BUILD_ROOT>/nostrict151/out/Turnip-Duo-v15.1.zip <BUILD_ROOT>/logs/parity-guard-v15.1-raw.log
+Strict ZIP   : <BUILD_ROOT>/release151_g2a/out/Turnip-Duo-v15.1.zip
+Strict SO SHA: 8316062984432938df6ccb997eba1fca56e1f25dcb2f3ae0a3cf35ce0ad5e8d7
+NoStrict ZIP : <BUILD_ROOT>/nostrict151/out/Turnip-Duo-v15.1.zip
+NoStrict SHA : 8d471326f8b9e12b79860c282521e4a70ffd7a75f0888196da0c9aa383c1e389
+Start        : 2026-12-18T23:58:40+01:00
+=== Multi-Varying Bench Binary SHA-256s (V4-5 / n17) ===
+40b385c8a70ddebc3dd20d706d6535d582f2709d6c5bcf17fc923c38ac3a9ac1  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/bench/emu_vk_bench
+de3d3901021837ca274cbbe459d5073b84c6f6dfe052af01d02831dc289c7635  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/bench/peanuts_vk_bench
+================================================================
+* daemon not running; starting now at tcp:5037
+* daemon started successfully
+[MESA_PROPS PRE] all debug.mesa.* empty (verified via getprop)
+[GPUFAULTS PRE] 0 0 0 0 0 0 0 0
+
+>>> Running Gate G1 + multi-varying benches on NO-STRICT (-fno-strict-aliasing) build <<<
+================================================================
+Turnip Duo Gate G1 — Full Correctness & Silicon Battery (v5)
+Command : <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/run_g1_correctness_gate.sh <BUILD_ROOT>/nostrict151/out/Turnip-Duo-v15.1.zip <PARITY_TMP>/g1_nostrict.log
+Driver  : <BUILD_ROOT>/nostrict151/out/Turnip-Duo-v15.1.zip
+SO SHA  : 8d471326f8b9e12b79860c282521e4a70ffd7a75f0888196da0c9aa383c1e389
+OEM SHA : 79b53ba1474fba7ecac1d108ccd60a8c1c23f7decdddcabbc2f5e33df3895c6f  /vendor/lib64/hw/vulkan.adreno.so
+Start   : 2026-12-18T23:58:45+01:00
+================================================================
+[MESA_PROPS PRE] all debug.mesa.* empty (verified via getprop)
+[GPUFAULTS PRE] 0 0 0 0 0 0 0 0
+[DEVICE PRE] mWakefulness=Dozing | gpuclk=1075000000 min_pwr=1 max_pwr=0 | temp=33191mC | preempt=0x9CF75 | busy=1 %
+=== Test Binary SHA-256s (m17/T11) ===
+95d2a2f68960600e6465bd10b0f393e4dfe4eaa5ed1c8d55f89c228b8cee690f  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_c1_zero_init_recycle
+4bd2a4f92d0299f22fceb2c28b58b53bb2fb73c85c9bef2c8cc40d181b6b6a02  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_c2_cache_key
+0e4fdac81dac9985f905c6091b2cd91a019ddd9b837642170bd330ae961a0a8a  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_phase2_defects
+cc60873212e4fb4bca30e3a302903a1e2536fc804620c731a52e74d19a448720  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_s1_s4_silicon
+1ac69112cf8b5142ee1afb257471691096f4183ba33899880fa5acb81efe9365  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_s6_s14_and_extra
+1415ec73ea23d5ff3360c770177fb16d189bbf05752d91604d409dbe7b2d1090  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_s10_decode_planes
+66934cccc41b34aea212f643920f0dd4fc06ffdbf3120d8c28bde862ddfa9930  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_dualscreen_wsi
+9076da9c258ac1b089bc81695f95b55a6c507c716942f8998c8e88b46d3b3004  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_wsi_lsfg_audit
+a6bca474ba0db86628664ba4f820607389e439f2045215b7888f57c8a47aaf08  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_a5_workload_gen
+647916d65a3bfaa209ca18a65fb9e772fbfe66249c2afaa9f91a55ff34a04403  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_preempt_rb_clear
+3498335962a0983508fa057f1968b96f1bd955ced62e73245e91162a5771263a  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_preempt_mrt4
+27fd90c8c5f93b1f5d54a6ac5ee12f83bffcb38eb6520ec02112b1f51a6ba468  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_c7_swapchain
+06a00346ebb2ede2515be21a2139e14a8b7f117c11d66c0c0cd650e709a444e7  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_c5_v3_parity
+4ba96e0ba7ace62cd58a354885c4cf7d5b3f98a668b65252a72b4ec0cee7ba63  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_rb2_0x88f0_gmem_clear
+9c9ae25b905cab3850683e50d58c1fbfc89997f7a951ab2c349143d141017ea8  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_cache_wipe_stress
+9112c82ca5408151c8979c567b31fe797508ad0969f402465f8ecc5ee673b7bd  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_aimapper_bounds
+77ded20c6e94a4764f1d22185d5adbdb00682f0d9f5e2f32e996decf5f6d12f5  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/libvk_icd_override.so
+fa9eb035e0bd852245d0c45fbf4fe58d2577896adb2073729ff62af1e549aecc  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/libaimapper_fault_inject.so
+<TMP>\gate_g1_driver.so: 1 file pushed, 0 skipped. 73.0 MB/s (10782520 bytes in 0.141s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\at.vert.spv: 1 file pushed, 0 skipped. 11.5 MB/s (2644 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\bigconst.frag.spv: 1 file pushed, 0 skipped. 4.3 MB/s (924 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\bigconst.vert.spv: 1 file pushed, 0 skipped. 7.2 MB/s (1632 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\botw_alias_read.comp.spv: 1 file pushed, 0 skipped. 6.6 MB/s (1408 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\botw_alias_write.comp.spv: 1 file pushed, 0 skipped. 4.8 MB/s (1212 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\botw_pass.frag.spv: 1 file pushed, 0 skipped. 6.4 MB/s (1672 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\botw_pass.vert.spv: 1 file pushed, 0 skipped. 7.0 MB/s (1828 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\botw_uche.comp.spv: 1 file pushed, 0 skipped. 10.7 MB/s (2688 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c13_pow.comp.spv: 1 file pushed, 0 skipped. 7.0 MB/s (2064 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c2_trig_mulhi.comp.spv: 1 file pushed, 0 skipped. 6.2 MB/s (1564 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c2_vs_ubo.frag.spv: 1 file pushed, 0 skipped. 2.0 MB/s (444 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c2_vs_ubo.vert.spv: 1 file pushed, 0 skipped. 9.0 MB/s (2200 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c3_fsq.vert.spv: 1 file pushed, 0 skipped. 4.1 MB/s (1192 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c3_interp.frag.spv: 1 file pushed, 0 skipped. 6.2 MB/s (1552 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c3_interp.vert.spv: 1 file pushed, 0 skipped. 4.8 MB/s (1440 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c3_sample_count.frag.spv: 1 file pushed, 0 skipped. 2.7 MB/s (752 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c4_read.comp.spv: 1 file pushed, 0 skipped. 9.4 MB/s (2140 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c4_write.comp.spv: 1 file pushed, 0 skipped. 5.7 MB/s (1300 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c5_sky_const.frag.spv: 1 file pushed, 0 skipped. 1.9 MB/s (452 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c5v3_fragcoord_xy.frag.spv: 1 file pushed, 0 skipped. 3.8 MB/s (848 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c5v3_fragdepth.frag.spv: 1 file pushed, 0 skipped. 2.5 MB/s (540 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c5v3_sky.vert.spv: 1 file pushed, 0 skipped. 7.8 MB/s (1948 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c6_binning.frag.spv: 1 file pushed, 0 skipped. 2.0 MB/s (444 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c6_binning.vert.spv: 1 file pushed, 0 skipped. 31.8 MB/s (7708 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\cache_stress.comp.spv: 1 file pushed, 0 skipped. 4.3 MB/s (972 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\dynvi.frag.spv: 1 file pushed, 0 skipped. 1.8 MB/s (444 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\dynvi.vert.spv: 1 file pushed, 0 skipped. 4.5 MB/s (1272 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\fsq.vert.spv: 1 file pushed, 0 skipped. 5.2 MB/s (1428 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\geom.vert.spv: 1 file pushed, 0 skipped. 11.9 MB/s (3388 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\heavy.frag.spv: 1 file pushed, 0 skipped. 9.1 MB/s (2356 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\ib300.comp.spv: 1 file pushed, 0 skipped. 4.4 MB/s (976 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\lsfg_flow.comp.spv: 1 file pushed, 0 skipped. 8.0 MB/s (1788 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\lsfg_interp.comp.spv: 1 file pushed, 0 skipped. 7.9 MB/s (2200 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\mrt1.frag.spv: 1 file pushed, 0 skipped. 4.8 MB/s (1096 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\mrt4.frag.spv: 1 file pushed, 0 skipped. 7.4 MB/s (1732 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\mrt4.vert.spv: 1 file pushed, 0 skipped. 10.3 MB/s (2352 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\quad.vert.spv: 1 file pushed, 0 skipped. 5.7 MB/s (1360 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\rect.frag.spv: 1 file pushed, 0 skipped. 2.9 MB/s (648 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\rect.vert.spv: 1 file pushed, 0 skipped. 8.8 MB/s (1980 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s12_bigconst_vs.vert.spv: 1 file pushed, 0 skipped. 192.7 MB/s (53300 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s1_read.comp.spv: 1 file pushed, 0 skipped. 9.6 MB/s (2248 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s1_write.comp.spv: 1 file pushed, 0 skipped. 4.6 MB/s (1380 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s2_trig.comp.spv: 1 file pushed, 0 skipped. 6.9 MB/s (1856 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s3_mulhi.comp.spv: 1 file pushed, 0 skipped. 10.1 MB/s (2612 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s4_occ.vert.spv: 1 file pushed, 0 skipped. 6.5 MB/s (1780 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s4_skybox.frag.spv: 1 file pushed, 0 skipped. 1.6 MB/s (632 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s4_skybox.vert.spv: 1 file pushed, 0 skipped. 6.7 MB/s (1588 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s7_s8_quad.frag.spv: 1 file pushed, 0 skipped. 1.9 MB/s (444 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s7_s8_quad.vert.spv: 1 file pushed, 0 skipped. 8.3 MB/s (1968 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\tex_sample.frag.spv: 1 file pushed, 0 skipped. 2.7 MB/s (624 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\wsi_lsfg_flow.comp.spv: 1 file pushed, 0 skipped. 7.9 MB/s (2640 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_c1_zero_init_recycle: 1 file pushed, 0 skipped. 70.9 MB/s (17264 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_c2_cache_key: 1 file pushed, 0 skipped. 58.7 MB/s (16072 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_phase2_defects: 1 file pushed, 0 skipped. 130.5 MB/s (40200 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_s1_s4_silicon: 1 file pushed, 0 skipped. 122.7 MB/s (31440 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_s6_s14_and_extra: 1 file pushed, 0 skipped. 161.3 MB/s (57816 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_s10_decode_planes: 1 file pushed, 0 skipped. 43.6 MB/s (11016 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_dualscreen_wsi: 1 file pushed, 0 skipped. 154.3 MB/s (53288 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_wsi_lsfg_audit: 1 file pushed, 0 skipped. 92.2 MB/s (22992 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_a5_workload_gen: 1 file pushed, 0 skipped. 155.0 MB/s (39592 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_preempt_rb_clear: 1 file pushed, 0 skipped. 84.4 MB/s (25544 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_preempt_mrt4: 1 file pushed, 0 skipped. 114.7 MB/s (27904 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_c7_swapchain: 1 file pushed, 0 skipped. 62.4 MB/s (19280 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_c5_v3_parity: 1 file pushed, 0 skipped. 108.6 MB/s (28128 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_rb2_0x88f0_gmem_clear: 1 file pushed, 0 skipped. 49.5 MB/s (15672 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_cache_wipe_stress: 1 file pushed, 0 skipped. 83.9 MB/s (21424 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_aimapper_bounds: 1 file pushed, 0 skipped. 40.9 MB/s (9608 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\libvk_icd_override.so: 1 file pushed, 0 skipped. 31.2 MB/s (7496 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\libaimapper_fault_inject.so: 1 file pushed, 0 skipped. 27.4 MB/s (7048 bytes in 0.000s)
+
+=== [G1 #1] C1 Zero-Init BO Recycle (100 img + 20 buf) ===
+[C1] Driver=/data/local/tmp/duo_test/driver.so zeroInitializeDeviceMemory=1
+[C1 SUMMARY] img_fails=0/100 buf_fails=0/20 -> PASS
+=> [PASS] C1 Zero-Init BO Recycle (100 img + 20 buf)
+
+=== [G1 #2] C2 Shader Disk Cache Key (4 ir3 switches, shared cache) ===
+  [C2 base] UUID=50f8356ca7a0d259e7691f9fe01012cb compiles=4
+  [C2 IR3_TRIG_WA=1] UUID=2bfdc88aa3bee71a815d72d40bbcccbd compiles=4
+  [C2 IR3_NO_NATIVE_MULHI=1] UUID=cbb4f5b3a27e627d7f8d9a5cbb2618d8 compiles=4
+  [C2 IR3_VS_PREAMBLE=1] UUID=fd8d1c6b247eb6696202f9522ed51251 compiles=4
+  [C2 IR3_NO_UBO_PREFETCH_PRIO=1] UUID=49c8a89d8e8df9a3df9217dbfb73ca11 compiles=4
+  [C2] distinct UUIDs = 5 / 5
+=> [PASS] C2 Shader Disk Cache Key
+
+=== [G1 #3] Phase2 c3 ===
+=== [C3] 4x MSAA sampleShadingEnable=1, minSampleShading=1.0, NO sample input ===
+  [C3] FS invocations=16384 expected=16384 (4.00x per pixel) -> PASS
+=> [PASS] Phase2 c3
+
+=== [G1 #4] Phase2 c4 ===
+=== [C4] Sparse-aliased global barrier: RECORD -> BIND -> SUBMIT ===
+  [C4] record->bind->submit 16x262144 mismatches=0 (first idx=0 got=0x00000000 exp=0x00000000) -> PASS
+=> [PASS] Phase2 c4
+
+=== [G1 #5] Phase2 c5 ===
+=== [C5 + S4] Patch 43: user depth clamp (a), depth bias (b), gl_FragCoord.z (c), Sky-High Sundae EQUAL (d) ===
+  [C5a] user clamp [0,1] + vp [0,0.5]: depth=0.500000 (exp 0.500000) -> PASS
+  [C5b] depthBiasEnable(-500000): depth=0.940395 (exp < 0.99, biased near-ward) -> PASS
+  [C5c/S4] gl_FragCoord.z on z==w: 1.000001 (exp 1.000000) -> PASS
+  [C5d] Sky-High Sundae EQUAL pass (w=13.731): bad=0/4096 -> PASS
+=> [PASS] Phase2 c5
+
+=== [G1 #6] Phase2 c9 ===
+=== [C9] Patch 16: MUTABLE_FORMAT without format list MUST NOT add UBWC bit 0x10000000 ===
+  [C9] MUTABLE(no list)=0x300 (ubwc=0? PASS) | MUTABLE(UNORM+SRGB)=0x10000300 (ubwc=1? PASS) | MUTABLE(UNORM+R32U)=0x320 (ubwc=0? PASS)
+=> [PASS] Phase2 c9
+
+=== [G1 #7] Phase2 c13 ===
+=== [C13] Patch 40: pow(negative, 16/32/64) MUST return NaN ===
+  [C13 RESULT] neg-base NaN fails=0/9 | pow(max(2,0),16)=65536.0 -> PASS
+=> [PASS] Phase2 c13
+
+=== [G1 #8] Phase2 c16 ===
+=== [C16] Patch 32: VK_EXT_memory_budget keeps cached BO bytes in heapUsage ===
+  [C16] heapUsage: before=0 MiB -> alloc=24 MiB -> cached_free=24 MiB (held? PASS) -> destroyed=0 MiB (drained? PASS)
+=> [PASS] Phase2 c16
+
+=== [G1 #9] V3-2 / V4-7 / C7+m2 Real Swapchain vkQueuePresentKHR (defer + device-lost + bounded fallback) ===
+=== [V3-2 / C7-1] Real Swapchain vkQueuePresentKHR with 200ms delayed deferred signal ===
+  [loader] device='Turnip Adreno (TM) 722' api=0x404172 driverVer=0x6863063
+  [C7-1] present_rc=0 (exp 0) wait_ms=201.5 (exp>=170) reader_rc=0 fence_fd=48 fence_signaled=1 next_acquire_rc=0 (exp 0) -> PASS
+=== [V3-2 / C7-2] Real Swapchain vkQueuePresentKHR device-lost wake (0 GPU faults) ===
+  [loader] device='Turnip Adreno (TM) 722' api=0x404172 driverVer=0x6863063
+  [C7-2] present_rc=-4 (exp VK_ERROR_DEVICE_LOST=-4) wait_ms=121.0 -> PASS
+=== [V4-7 / C7-3] Real Swapchain vkQueuePresentKHR never-signaled timeline (bounded soft fallback) ===
+  [loader] device='Turnip Adreno (TM) 722' api=0x404172 driverVer=0x6863063
+  [C7-3 / p4] p1_rc=0 wait1_ms=500.5 fd1=-1 | acq2=0 p2_rc=0 wait2_ms=500.4 fd2=-1 (bound=500) -> PASS
+[C7-SWAPCHAIN SUMMARY] fails=0 -> PASS
+=> [PASS] V3-2 / V4-7 / C7+m2 Real Swapchain vkQueuePresentKHR (defer + device-lost + bounded fallback)
+
+=== [G1 #10] V3-3 / C5+m1+n4 Far-Plane Parity (FragCoord.xy + mono<->GPL + D24/D32 bias + FragDepth) ===
+=== [V3-3 / C5-A] Pre-pass (no gl_FragCoord) + EQUAL pass (reads gl_FragCoord.xy) ===
+  [C5-A w=13.731] bad_px=0/16384 -> PASS
+  [C5-A w=1.371] bad_px=0/16384 -> PASS
+  [C5-A w=53.190] bad_px=0/16384 -> PASS
+  [C5-A w=1007.430] bad_px=0/16384 -> PASS
+=== [V3-3 / C5-B] GPL Pre-Rast Library Fast-Link vs Monolithic Optimized Pipeline ===
+  [C5-B mono->GPL w=13.731] bad_px=0/16384 -> PASS
+  [C5-B GPL->mono w=13.731] bad_px=0/16384 -> PASS
+  [C5-B mono->GPL w=1.371] bad_px=0/16384 -> PASS
+  [C5-B GPL->mono w=1.371] bad_px=0/16384 -> PASS
+  [C5-B mono->GPL w=53.190] bad_px=0/16384 -> PASS
+  [C5-B GPL->mono w=53.190] bad_px=0/16384 -> PASS
+  [C5-B mono->GPL w=1007.430] bad_px=0/16384 -> PASS
+  [C5-B GPL->mono w=1007.430] bad_px=0/16384 -> PASS
+=== [V3-3 / m1 / C5-C] Dynamic VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE small-bias error measurement ===
+  [C5-C D24 bias=     0] raw=0xffffff depth=1.00000000 exp=1.00000000 err=0.00e+00 (0.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D24 bias=    -1] raw=0xffffff depth=1.00000000 exp=0.99999994 err=5.96e-08 (1.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D24 bias=    -4] raw=0xffffff depth=1.00000000 exp=0.99999976 err=2.38e-07 (4.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D24 bias=    -8] raw=0xffffff depth=1.00000000 exp=0.99999952 err=4.77e-07 (8.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D24 bias=   -16] raw=0xffffff depth=1.00000000 exp=0.99999905 err=9.54e-07 (16.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D24 bias=   -32] raw=0xffffef depth=0.99999905 exp=0.99999809 err=9.54e-07 (16.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D24 bias=   -64] raw=0xffffcf depth=0.99999714 exp=0.99999619 err=9.54e-07 (16.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D24 bias=  -100] raw=0xffffab depth=0.99999499 exp=0.99999404 err=9.54e-07 (16.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D24 bias= -1000] raw=0xfffc27 depth=0.99994135 exp=0.99994040 err=9.54e-07 (16.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D32 bias=     0] depth=1.00000000 exp=1.00000000 err=0.00e+00 (bound<=1.5e-6) -> PASS
+  [C5-C D32 bias=    -1] depth=1.00000000 exp=0.99999988 err=1.19e-07 (bound<=1.5e-6) -> PASS
+  [C5-C D32 bias=    -4] depth=1.00000000 exp=0.99999952 err=4.77e-07 (bound<=1.5e-6) -> PASS
+  [C5-C D32 bias=    -8] depth=1.00000000 exp=0.99999905 err=9.54e-07 (bound<=1.5e-6) -> PASS
+  [C5-C D32 bias=   -16] depth=0.99999905 exp=0.99999809 err=9.54e-07 (bound<=1.5e-6) -> PASS
+  [C5-C D32 bias=   -32] depth=0.99999714 exp=0.99999619 err=9.54e-07 (bound<=1.5e-6) -> PASS
+  [C5-C D32 bias=   -64] depth=0.99999332 exp=0.99999237 err=9.54e-07 (bound<=1.5e-6) -> PASS
+  [C5-C D32 bias=  -100] depth=0.99998903 exp=0.99998808 err=9.54e-07 (bound<=1.5e-6) -> PASS
+  [C5-C D32 bias= -1000] depth=0.99988174 exp=0.99988079 err=9.54e-07 (bound<=1.5e-6) -> PASS
+=== [n4 / C5-D] Far-plane VS + gl_FragDepth=0.90 on viewport [0.2, 0.8] (depthClampEnable=FALSE) ===
+  [C5-D n4] gl_FragDepth=0.90 on vp=[0.2,0.8]: got=0.900000 (exp 0.900000; 0.800000 means clamped to vp) -> PASS
+[C5-V3 SUMMARY] fails=0 -> PASS
+=> [PASS] V3-3 / C5+m1+n4 Far-Plane Parity (FragCoord.xy + mono<->GPL + D24/D32 bias + FragDepth)
+
+=== [G1 #11] Phase2 c6 (binning vs draw VS exact matrix op parity) ===
+=== [C6] Compile PV=P*V; pos=(PV*M)*p; vOther=PV*vec4(...) for binning vs draw disasm ===
+  [C6] Pipeline compiled (check MESA_LOG_FILE disasm for binning vs draw VS parity)
+  [C6] draw_VS fmul/fma=108 | binning_VS fmul/fma=96 | diff=12 (exact gate: diff==12) -> PASS
+=> [PASS] Phase2 c6
+
+=== [G1 #12] Silicon s1 ===
+=== [S1] Patch 41: 100,000x compute-write -> barrier (CCHE inv, no extra WFI) -> texelFetch ===
+  S1 result: iters=100000 errs=0 first_iter=0 first_got=0x00000000 first_exp=0x00000000 -> PASS
+=> [PASS] Silicon s1
+
+=== [G1 #13] Silicon s2 (IR3_TRIG_WA=0 vs IR3_TRIG_WA=1 explicit comparison — n10) ===
+=== [S2] Patch 39: sin/cos edge cases (IR3_TRIG_WA=0) ===
+  +0.0     | sin=           0 (0x00000000) ref=           0 err= 0.00e+00 | cos=           1 (0x3f800000) ref=           1 err= 0.00e+00 | OK
+  -0.0     | sin=          -0 (0x80000000) ref=          -0 err= 0.00e+00 | cos=           1 (0x3f800000) ref=           1 err= 0.00e+00 | OK
+  +1.0     | sin=    0.841471 (0x3f576aa3) ref=    0.841471 err= 5.96e-08 | cos=    0.540302 (0x3f0a5140) ref=    0.540302 err= 0.00e+00 | OK
+  -1.0     | sin=   -0.841471 (0xbf576aa3) ref=   -0.841471 err= 5.96e-08 | cos=    0.540302 (0x3f0a5140) ref=    0.540302 err= 0.00e+00 | OK
+  +pi      | sin=-8.74228e-08 (0xb3bbbd2d) ref=-8.74228e-08 err= 7.11e-15 | cos=          -1 (0xbf800000) ref=          -1 err= 0.00e+00 | OK
+  -pi      | sin= 8.74228e-08 (0x33bbbd2d) ref= 8.74228e-08 err= 7.11e-15 | cos=          -1 (0xbf800000) ref=          -1 err= 0.00e+00 | OK
+  +1e3     | sin=    0.826879 (0x3f53ae5f) ref=     0.82688 err= 1.19e-07 | cos=    0.562379 (0x3f0ff813) ref=    0.562379 err= 0.00e+00 | OK
+  -1e3     | sin=   -0.826879 (0xbf53ae5f) ref=    -0.82688 err= 1.19e-07 | cos=    0.562379 (0x3f0ff813) ref=    0.562379 err= 0.00e+00 | OK
+  +1e6     | sin=   -0.349993 (0xbeb33259) ref=   -0.349993 err= 0.00e+00 | cos=    0.936752 (0x3f6fcefd) ref=    0.936752 err= 0.00e+00 | OK
+  -1e6     | sin=    0.349993 (0x3eb33259) ref=    0.349993 err= 0.00e+00 | cos=    0.936752 (0x3f6fcefd) ref=    0.936752 err= 0.00e+00 | OK
+  +1e7     | sin=    0.420548 (0x3ed7520a) ref=    0.420548 err= 0.00e+00 | cos=    -0.90727 (0xbf6842df) ref=    -0.90727 err= 0.00e+00 | OK
+  -1e7     | sin=   -0.420548 (0xbed7520a) ref=   -0.420548 err= 0.00e+00 | cos=    -0.90727 (0xbf6842df) ref=    -0.90727 err= 0.00e+00 | OK
+  +1e10    | sin=   -0.487511 (0xbef99b07) ref=   -0.487506 err= 4.86e-06 | cos=    0.873117 (0x3f5f8497) ref=     0.87312 err= 2.74e-06 | OK
+  -1e10    | sin=    0.487511 (0x3ef99b07) ref=    0.487506 err= 4.86e-06 | cos=    0.873117 (0x3f5f8497) ref=     0.87312 err= 2.74e-06 | OK
+  +1e20    | sin= 1.17033e-08 (0x32490fda) ref=    0.656577 err= 6.57e-01 | cos=           1 (0x3f800000) ref=    0.754259 err= 2.46e-01 | OK
+  +1e30    | sin= 1.17033e-08 (0x32490fda) ref=   -0.791163 err= 7.91e-01 | cos=           1 (0x3f800000) ref=   -0.611605 err= 1.61e+00 | OK
+  -1e30    | sin=-1.17033e-08 (0xb2490fda) ref=    0.791163 err= 7.91e-01 | cos=           1 (0x3f800000) ref=   -0.611605 err= 1.61e+00 | OK
+  +FLT_MAX | sin= 1.17033e-08 (0x32490fda) ref=   -0.521877 err= 5.22e-01 | cos=           1 (0x3f800000) ref=    0.853021 err= 1.47e-01 | OK
+  -FLT_MAX | sin=-1.17033e-08 (0xb2490fda) ref=    0.521877 err= 5.22e-01 | cos=           1 (0x3f800000) ref=    0.853021 err= 1.47e-01 | OK
+  subnorm  | sin=           0 (0x00000000) ref= 9.99995e-41 err= 1.00e-40 | cos=           1 (0x3f800000) ref=           1 err= 0.00e+00 | OK
+  +inf     | sin=         nan (0x7fc00000) ref=         nan err=      nan | cos=         nan (0x7fc00000) ref=         nan err=      nan | OK
+  -inf     | sin=         nan (0x7fc00000) ref=         nan err=      nan | cos=         nan (0x7fc00000) ref=         nan err=      nan | OK
+  NaN      | sin=         nan (0x7fc00000) ref=         nan err=      nan | cos=         nan (0x7fc00000) ref=         nan err=      nan | OK
+  [S2 SUMMARY] IR3_TRIG_WA=0 checked=23 fails=0 -> PASS
+=== [S2] Patch 39: sin/cos edge cases (IR3_TRIG_WA=1) ===
+  +0.0     | sin=           0 (0x00000000) ref=           0 err= 0.00e+00 | cos=           1 (0x3f800000) ref=           1 err= 0.00e+00 | OK
+  -0.0     | sin=           0 (0x00000000) ref=          -0 err= 0.00e+00 | cos=           1 (0x3f800000) ref=           1 err= 0.00e+00 | OK
+  +1.0     | sin=    0.841471 (0x3f576aa5) ref=    0.841471 err= 5.96e-08 | cos=    0.540302 (0x3f0a513d) ref=    0.540302 err= 1.79e-07 | OK
+  -1.0     | sin=   -0.841471 (0xbf576aa3) ref=   -0.841471 err= 5.96e-08 | cos=    0.540302 (0x3f0a5140) ref=    0.540302 err= 0.00e+00 | OK
+  +pi      | sin= 8.74228e-08 (0x33bbbd2d) ref=-8.74228e-08 err= 1.75e-07 | cos=          -1 (0xbf800000) ref=          -1 err= 0.00e+00 | OK
+  -pi      | sin= 8.74228e-08 (0x33bbbd2d) ref= 8.74228e-08 err= 7.11e-15 | cos=          -1 (0xbf800000) ref=          -1 err= 0.00e+00 | OK
+  +1e3     | sin=     0.82686 (0x3f53ad21) ref=     0.82688 err= 1.91e-05 | cos=    0.562407 (0x3f0ff9e7) ref=    0.562379 err= 2.79e-05 | OK
+  -1e3     | sin=   -0.826861 (0xbf53ad23) ref=    -0.82688 err= 1.90e-05 | cos=    0.562407 (0x3f0ff9e4) ref=    0.562379 err= 2.77e-05 | OK
+  +1e6     | sin=   -0.382683 (0xbec3ef13) ref=   -0.349993 err= 3.27e-02 | cos=     0.92388 (0x3f6c835e) ref=    0.936752 err= 1.29e-02 | OK
+  -1e6     | sin=    0.382683 (0x3ec3ef13) ref=    0.349993 err= 3.27e-02 | cos=     0.92388 (0x3f6c835e) ref=    0.936752 err= 1.29e-02 | OK
+  +1e7     | sin=    0.707107 (0x3f3504f0) ref=    0.420548 err= 2.87e-01 | cos=   -0.707107 (0xbf3504f4) ref=    -0.90727 err= 2.00e-01 | OK
+  -1e7     | sin=   -0.707107 (0xbf3504f3) ref=   -0.420548 err= 2.87e-01 | cos=   -0.707107 (0xbf3504f2) ref=    -0.90727 err= 2.00e-01 | OK
+  +1e10    | sin= 8.74228e-08 (0x33bbbd2d) ref=   -0.487506 err= 4.88e-01 | cos=          -1 (0xbf800000) ref=     0.87312 err= 1.87e+00 | OK
+  -1e10    | sin= 8.74228e-08 (0x33bbbd2d) ref=    0.487506 err= 4.88e-01 | cos=          -1 (0xbf800000) ref=     0.87312 err= 1.87e+00 | OK
+  +1e20    | sin= 8.74228e-08 (0x33bbbd2d) ref=    0.656577 err= 6.57e-01 | cos=          -1 (0xbf800000) ref=    0.754259 err= 1.75e+00 | OK
+  +1e30    | sin= 8.74228e-08 (0x33bbbd2d) ref=   -0.791163 err= 7.91e-01 | cos=          -1 (0xbf800000) ref=   -0.611605 err= 3.88e-01 | OK
+  -1e30    | sin= 8.74228e-08 (0x33bbbd2d) ref=    0.791163 err= 7.91e-01 | cos=          -1 (0xbf800000) ref=   -0.611605 err= 3.88e-01 | OK
+  +FLT_MAX | sin= 8.74228e-08 (0x33bbbd2d) ref=   -0.521877 err= 5.22e-01 | cos=          -1 (0xbf800000) ref=    0.853021 err= 1.85e+00 | OK
+  -FLT_MAX | sin= 8.74228e-08 (0x33bbbd2d) ref=    0.521877 err= 5.22e-01 | cos=          -1 (0xbf800000) ref=    0.853021 err= 1.85e+00 | OK
+  subnorm  | sin=           0 (0x00000000) ref= 9.99995e-41 err= 1.00e-40 | cos=           1 (0x3f800000) ref=           1 err= 0.00e+00 | OK
+  +inf     | sin=         nan (0x7fc00000) ref=         nan err=      nan | cos=         nan (0x7fc00000) ref=         nan err=      nan | OK
+  -inf     | sin=         nan (0x7fc00000) ref=         nan err=      nan | cos=         nan (0x7fc00000) ref=         nan err=      nan | OK
+  NaN      | sin=         nan (0x7fc00000) ref=         nan err=      nan | cos=         nan (0x7fc00000) ref=         nan err=      nan | OK
+  [S2 SUMMARY] IR3_TRIG_WA=1 checked=23 fails=0 -> PASS
+  [S2 COMPARE] WA=0 vs WA=1 across 9 inputs |x|<=1e3: max_abs_diff=2.80e-05 (<=1e-4); 3 NaN/inf match; 11 huge inputs finite/bounded (WA=0 exact <=1e-4 up to 1e10)
+=> [PASS] Silicon s2
+
+=== [G1 #14] Silicon s3 ===
+=== [S3] Patch 39: exhaustive 7x7 corners + 1,048,576 random pairs (umul/imul/idiv, NO_MULHI=0) ===
+  S3 result (1048625 pairs): umul_err=0 imul_err=0 udiv_err=0 idiv_err=0 -> PASS
+=> [PASS] Silicon s3
+
+=== [G1 #15] Silicon s4 (FragCoord.z assertion + TU_DEBUG=gmem vs gmem,nolrz) ===
+=== [S4] Patch 43: gl_FragCoord.z on z==w skybox + LEQUAL far-plane (TU_DEBUG=gmem) ===
+  S4 left (occluder z=0.5): FragCoord.z=0.500000 (exp 0.500000) [OK]
+  S4 right (skybox z==w):   FragCoord.z=1.000001 (exp 1.000000 +-2e-5; 2.0=UNCLAMPED old rewrite, -1.0=DROPPED) [OK]
+  S4_FB_HASH=0x003591eb23622325
+  [S4 SUMMARY] PASS
+=== [S4] Patch 43: gl_FragCoord.z on z==w skybox + LEQUAL far-plane (TU_DEBUG=gmem,nolrz) ===
+  S4 left (occluder z=0.5): FragCoord.z=0.500000 (exp 0.500000) [OK]
+  S4 right (skybox z==w):   FragCoord.z=1.000001 (exp 1.000000 +-2e-5; 2.0=UNCLAMPED old rewrite, -1.0=DROPPED) [OK]
+  S4_FB_HASH=0x003591eb23622325
+  [S4 SUMMARY] PASS
+  S4 LRZ-on hash=0x003591eb23622325 | nolrz hash=0x003591eb23622325
+=> [PASS] Silicon s4
+
+=== [G1 #16] C3-Eden driconf (V4-1 yuzu Emulator + Eden + negative) ===
+=== [C3-driconf / V4-1] Generic vs Eden vs 'yuzu Emulator' vs my_Eden_app MSAA sample-rate + interpolation ===
+  Generic      : inv=16384 off_center=16384 (exp 16384 / 16384)
+  Eden         : inv=16384 off_center=0 (exp 16384 / 0 [pixel-center preserved])
+  yuzu Emulator: inv=16384 off_center=0 (exp 16384 / 0 [real Eden/yuzu engine string V4-1])
+  my_Eden_app  : inv=16384 off_center=16384 (exp 16384 / 16384 [anchored regex]) -> PASS
+=> [PASS] C3-Eden driconf (V4-1 yuzu Emulator + Eden + negative)
+
+=== [G1 #17] C12 Simultaneous-Use (per-submit + 8 in-flight, TU_DEBUG=gmem — n11) ===
+=== [C12] SIMULTANEOUS_USE_BIT command buffer resubmission + vis-stream suballoc recycle ===
+  [C12] 30 cycles x (8 per-submit readbacks=240 + 8 simultaneous in-flight): checked_px=17694720 bad_px=0 -> PASS
+=> [PASS] C12 Simultaneous-Use (per-submit + 8 in-flight, TU_DEBUG=gmem — n11)
+
+=== [G1 #18] C19 Cache Wipe Recovery + Readback Hit ===
+=== [C19] Mid-run cache directory deletion ENOENT recovery ===
+  [C19] recreated=YES parts_nonempty=1 db_bytes=3046 idx_bytes=188 -> PASS
+  [C19 readback] cached_shader_compiles=0 (expect 0 = disk cache HIT) | uncached_control_compiles=3 (expect >= 2)
+=> [PASS] C19 Cache Wipe Recovery
+
+=== [G1 #19] C19 / m4 Live Cross-Process Hit After Wipe (gen_page remap) ===
+=== [C19 / m4] Live cross-process cache hit after wipe (gen_page remap without restart) ===
+  [C19 / m4] gen_exists=YES pre_compiles=6 post_peer_delta_compiles=0 (expect 0 = live cross-process HIT) -> PASS
+=> [PASS] C19 / m4 Live Cross-Process Hit After Wipe (gen_page remap)
+
+=== [G1 #20] V4-2 Cache Wipe Stress (4 writers + 2500 rapid wipes) ===
+=== [V4-2] Multi-threaded cache writer (4 threads) + 2500 concurrent wipes ===
+  [V4-2] wipes=2500 compiled=1870 errs=0 dt=1097.2ms recovered_parts=2 db_bytes=62767 -> PASS
+=> [PASS] V4-2 Cache Wipe Stress (4 writers + 2500 rapid wipes)
+
+=== [G1 #21] n3 Corrupt/Unreadable Cache Partition Bounded-Retry (m3/C18) ===
+=== [n3 / m3 / C18 / p10] Unreadable (chmod 000) & corrupted cache partition bounded-retry test (uid=2000) ===
+  [p10] open(part0/mesa_cache.db) -> fd=-1 errno=13 (exp EACCES=13) blocked=YES
+  [n3 fresh-process readback] r_hit=0 delta_compiles=0 (exp 0=disk HIT)
+  [n3 / m3 / C18 / p10] uid=2000 part0_eacces=YES errs=0 dt=283.2ms (bounded<5000ms) fresh_proc_readback_rc=0 -> PASS
+=> [PASS] n3 Corrupt/Unreadable Cache Partition Bounded-Retry (m3/C18)
+
+=== [INFO PROBE #1] S6 Power/L3 Probe (unasserted hardware probe; NOT counted as PASS) ===
+=== [S6] Patch 33: KGSL power constraint & L3 frequency probe ===
+  Baseline idle: gpuclk=1150 MHz  pwrlevel=1150
+  generic(MED)  : active=1150 MHz | idle_600ms_open=1150 MHz | after_close=1150 MHz
+  generic(HIGH) : active=1150 MHz | idle_600ms_open=1150 MHz | after_close=1150 MHz
+  generic(LOW)  : active=1075 MHz | idle_600ms_open=1075 MHz | after_close=1075 MHz
+  nxnative(MED) : active=1075 MHz | idle_600ms_open=1075 MHz | after_close=1075 MHz
+=> [INFO] S6 Power/L3 Probe
+
+=== [G1 #22] S7 Pixel-Exact TU_DEBUG=gmem vs TU_DEBUG=gmem,nolrz ===
+  S7 gmem=  S7_HASH_A=0xf25e4e6e13528755 S7_HASH_B=0x7e54ddb54337ac55 | gmem,nolrz=  S7_HASH_A=0xf25e4e6e13528755 S7_HASH_B=0x7e54ddb54337ac55
+=> [PASS] S7
+
+=== [G1 #23] S8 Pixel-Exact TU_DEBUG=gmem vs TU_DEBUG=gmem,nolrz ===
+  S8 gmem=  S8_64SEQ_COMBINED_HASH=0x032b6037f5e01ded | gmem,nolrz=  S8_64SEQ_COMBINED_HASH=0x032b6037f5e01ded
+=> [PASS] S8
+
+=== [G1 #24] S9 Static/Dynamic Viewport ===
+=== [S9] Patch 50: Bind A(static vp 32) -> setVp(64) -> Bind A -> Bind B(dyn vp) -> draw ===
+  [S9] px(16,16).g=255 px(48,48).g=255 (expect 255/255: vp64 survived) -> PASS
+=> [PASS] S9 Static/Dynamic Viewport
+
+=== [G1 #25] s12 510-vec4 VS + rasterizerDiscard + constlen check (n13/m9) ===
+=== [S12] Patch 49: 510-vec4 UBO VS + rasterizerDiscard + no FS (empty_fs) ===
+  [S12] 510-vec4 VS + rasterizerDiscard + no FS compiled & executed cleanly (check constlen in disasm log)
+  [s12] parsed constlen: VS=508 BVERT=508 FS=4 (Native code for unnamed FRAG shader noop_fs with blake3 fd7510c7357d710b9ca2e40585d281f2496d312646534fe3e52228f703c4e5fd:) sum=512 (HW limit 512)
+=> [PASS] s12
+
+=== [G1 #26] s12_fdm 510-vec4 VS + rasterizerDiscard + constlen check (n13/m9) ===
+=== [S12-FDM] Patch 49: 510-vec4 UBO VS + rasterizerDiscard + no FS (empty_fs_fdm) ===
+  [S12-FDM] 510-vec4 VS + rasterizerDiscard + no FS compiled & executed cleanly (check constlen in disasm log)
+  [s12_fdm] parsed constlen: VS=508 BVERT=508 FS=4 (Native code for unnamed FRAG shader noop_fs with blake3 fd7510c7357d710b9ca2e40585d281f2496d312646534fe3e52228f703c4e5fd:) sum=512 (HW limit 512)
+=> [PASS] s12_fdm
+
+=== [G1 #27] S13 Single Queue + 2-Queue Android Framework (m10) ===
+=== [S13 / m10] Queue count probe + android framework 2-queue submission ===
+  [S13] generic queueCount=1 | android_framework queueCount=2
+  [S13 / m10 / n12] 2-queue cross-queue semaphore handoff (32 varied patterns): mismatches=0 -> PASS
+=> [PASS] S13 Single Queue + 2-Queue Android Framework (m10)
+
+=== [INFO PROBE #2] S10 AIMapper5 Raw Metadata Probe (unasserted hardware probe; NOT counted as PASS) ===
+Loaded AIMapper v5 from mapper.qti.so
+
+--- NV21(CPU_WRITE) (fmt=0x23 usage=0x130 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x23 numFds=2 numInts=38
+  FOURCC: 0x00000000 ('ZERO')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (2):
+    plane[0] comps(1): [t=1 off=0 sz=8]
+      offB=0 incBits=8 strideB=256 w=256 h=256 totB=65536 sub=1x1
+    plane[1] comps(2): [t=4 off=0 sz=8] [t=2 off=8 sz=8]
+      offB=65536 incBits=16 strideB=256 w=128 h=128 totB=32768 sub=2x2
+
+--- NV12(VID_ENC+CPU) (fmt=0x23 usage=0x10130 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x23 numFds=2 numInts=38
+  FOURCC: 0x3231564e ('NV12')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (2):
+    plane[0] comps(1): [t=1 off=0 sz=8]
+      offB=0 incBits=8 strideB=256 w=256 h=256 totB=65536 sub=1x1
+    plane[1] comps(2): [t=2 off=0 sz=8] [t=4 off=8 sz=8]
+      offB=65536 incBits=16 strideB=256 w=128 h=128 totB=32768 sub=2x2
+
+--- NV12(VID_ENC_LIN) (fmt=0x23 usage=0x10100 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x23 numFds=2 numInts=38
+  FOURCC: 0x3231564e ('NV12')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (2):
+    plane[0] comps(1): [t=1 off=0 sz=8]
+      offB=0 incBits=8 strideB=256 w=256 h=256 totB=65536 sub=1x1
+    plane[1] comps(2): [t=2 off=0 sz=8] [t=4 off=8 sz=8]
+      offB=65536 incBits=16 strideB=256 w=128 h=128 totB=32768 sub=2x2
+
+--- NV12(VID_ENC_UBWC) (fmt=0x23 usage=0x10010100 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x23 numFds=2 numInts=38
+  FOURCC: 0x3231564e ('NV12')
+  MODIFIER: 0x0500000000000001
+  COMPRESSION: 'QTI' val=10
+  PLANES (4):
+    plane[0] comps(1): [t=1 off=0 sz=8]
+      offB=4096 incBits=8 strideB=256 w=256 h=256 totB=65536 sub=1x1
+    plane[1] comps(2): [t=2 off=0 sz=8] [t=4 off=8 sz=8]
+      offB=73728 incBits=16 strideB=256 w=128 h=128 totB=32768 sub=2x2
+    plane[2] comps(2): [t=1 off=0 sz=0] [t=-2147483648 off=0 sz=0]
+      offB=0 incBits=0 strideB=64 w=256 h=256 totB=4096 sub=0x0
+    plane[3] comps(3): [t=2 off=0 sz=0] [t=4 off=0 sz=0] [t=-2147483648 off=0 sz=0]
+      offB=69632 incBits=0 strideB=64 w=256 h=256 totB=4096 sub=0x0
+
+--- P010(10bit+CPU) (fmt=0x36 usage=0x130 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x36 numFds=2 numInts=38
+  FOURCC: 0x3231564e ('NV12')
+  MODIFIER: 0x0500000000000002
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (2):
+    plane[0] comps(1): [t=1 off=6 sz=10]
+      offB=0 incBits=16 strideB=512 w=256 h=256 totB=131072 sub=1x1
+    plane[1] comps(2): [t=2 off=6 sz=10] [t=4 off=22 sz=10]
+      offB=131072 incBits=32 strideB=512 w=128 h=128 totB=65536 sub=2x2
+
+--- P010(10bit+GPU_ONLY) (fmt=0x36 usage=0x10100 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x36 numFds=2 numInts=38
+  FOURCC: 0x3231564e ('NV12')
+  MODIFIER: 0x0500000000000002
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (2):
+    plane[0] comps(1): [t=1 off=6 sz=10]
+      offB=0 incBits=16 strideB=512 w=256 h=256 totB=131072 sub=1x1
+    plane[1] comps(2): [t=2 off=6 sz=10] [t=4 off=22 sz=10]
+      offB=131072 incBits=32 strideB=512 w=128 h=128 totB=65536 sub=2x2
+
+--- S10 RGBA8 FB+TEX+COMP (fmt=0x1 usage=0xb00 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x1 numFds=2 numInts=38
+  FOURCC: 0x34324241 ('AB24')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (1):
+    plane[0] comps(4): [t=1024 off=0 sz=8] [t=2048 off=8 sz=8] [t=4096 off=16 sz=8] [t=1073741824 off=24 sz=8]
+      offB=0 incBits=32 strideB=1024 w=256 h=256 totB=262144 sub=1x1
+
+--- S10 RGBA8 FB+TEX+COMP+QTI_UBWC (fmt=0x1 usage=0x10000b00 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x1 numFds=2 numInts=38
+  FOURCC: 0x00000000 ('ZERO')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'QTI' val=10
+  PLANES (2):
+    plane[0] comps(4): [t=1024 off=0 sz=8] [t=2048 off=8 sz=8] [t=4096 off=16 sz=8] [t=1073741824 off=24 sz=8]
+      offB=4096 incBits=32 strideB=1024 w=256 h=256 totB=262144 sub=1x1
+    plane[1] comps(5): [t=1024 off=0 sz=0] [t=2048 off=0 sz=0] [t=4096 off=0 sz=0] [t=1073741824 off=0 sz=0] [t=-2147483648 off=0 sz=0]
+      offB=0 incBits=0 strideB=64 w=256 h=256 totB=4096 sub=0x0
+
+--- S10 RGBA8 FRONT_BUFFER (fmt=0x1 usage=0x100000b00 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x1 numFds=2 numInts=38
+  FOURCC: 0x34324241 ('AB24')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (1):
+    plane[0] comps(4): [t=1024 off=0 sz=8] [t=2048 off=8 sz=8] [t=4096 off=16 sz=8] [t=1073741824 off=24 sz=8]
+      offB=0 incBits=32 strideB=1024 w=256 h=256 totB=262144 sub=1x1
+
+--- S10 RGBA8 FRONT_BUFFER+QTI_UBWC (fmt=0x1 usage=0x110000b00 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x1 numFds=2 numInts=38
+  FOURCC: 0x00000000 ('ZERO')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'QTI' val=10
+  PLANES (2):
+    plane[0] comps(4): [t=1024 off=0 sz=8] [t=2048 off=8 sz=8] [t=4096 off=16 sz=8] [t=1073741824 off=24 sz=8]
+      offB=4096 incBits=32 strideB=1024 w=256 h=256 totB=262144 sub=1x1
+    plane[1] comps(5): [t=1024 off=0 sz=0] [t=2048 off=0 sz=0] [t=4096 off=0 sz=0] [t=1073741824 off=0 sz=0] [t=-2147483648 off=0 sz=0]
+      offB=0 incBits=0 strideB=64 w=256 h=256 totB=4096 sub=0x0
+
+--- S10 RGBA8 PROTECTED (fmt=0x1 usage=0x4b00 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x1 numFds=2 numInts=38
+  FOURCC: 0x34324241 ('AB24')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (1):
+    plane[0] comps(4): [t=1024 off=0 sz=8] [t=2048 off=8 sz=8] [t=4096 off=16 sz=8] [t=1073741824 off=24 sz=8]
+      offB=0 incBits=32 strideB=1024 w=256 h=256 totB=262144 sub=1x1
+
+--- S10 RGBA8 FB+TEX+DATA(STORAGE) (fmt=0x1 usage=0x1000300 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x1 numFds=2 numInts=38
+  FOURCC: 0x34324241 ('AB24')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (1):
+    plane[0] comps(4): [t=1024 off=0 sz=8] [t=2048 off=8 sz=8] [t=4096 off=16 sz=8] [t=1073741824 off=24 sz=8]
+      offB=0 incBits=32 strideB=1024 w=256 h=256 totB=262144 sub=1x1
+
+--- S10 RGBA8 FB+TEX+CPU_READ (fmt=0x1 usage=0x303 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x1 numFds=2 numInts=38
+  FOURCC: 0x34324241 ('AB24')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (1):
+    plane[0] comps(4): [t=1024 off=0 sz=8] [t=2048 off=8 sz=8] [t=4096 off=16 sz=8] [t=1073741824 off=24 sz=8]
+      offB=0 incBits=32 strideB=1024 w=256 h=256 totB=262144 sub=1x1
+
+--- S10 R10G10B10A2 FB+TEX+COMP+UBWC (fmt=0x2b usage=0x10000b00 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x2b numFds=2 numInts=38
+  FOURCC: 0x30334241 ('AB30')
+  MODIFIER: 0x0500000000000001
+  COMPRESSION: 'QTI' val=10
+  PLANES (2):
+    plane[0] comps(4): [t=1024 off=0 sz=10] [t=2048 off=10 sz=10] [t=4096 off=20 sz=10] [t=1073741824 off=30 sz=2]
+      offB=4096 incBits=32 strideB=1024 w=256 h=256 totB=262144 sub=1x1
+    plane[1] comps(5): [t=1024 off=0 sz=0] [t=2048 off=0 sz=0] [t=4096 off=0 sz=0] [t=1073741824 off=0 sz=0] [t=-2147483648 off=0 sz=0]
+      offB=0 incBits=0 strideB=64 w=256 h=256 totB=4096 sub=0x0
+
+--- S10 FP16 FB+TEX+COMP+UBWC (fmt=0x16 usage=0x10000b00 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x16 numFds=2 numInts=38
+  FOURCC: 0x00000000 ('ZERO')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'QTI' val=10
+  PLANES (2):
+    plane[0] comps(4): [t=1024 off=0 sz=16] [t=2048 off=16 sz=16] [t=4096 off=32 sz=16] [t=1073741824 off=48 sz=16]
+      offB=4096 incBits=64 strideB=2048 w=256 h=256 totB=524288 sub=1x1
+    plane[1] comps(5): [t=1024 off=0 sz=0] [t=2048 off=0 sz=0] [t=4096 off=0 sz=0] [t=1073741824 off=0 sz=0] [t=-2147483648 off=0 sz=0]
+      offB=0 incBits=0 strideB=64 w=256 h=256 totB=4096 sub=0x0
+
+--- S10 RGB565 FB+TEX+COMP+UBWC (fmt=0x4 usage=0x10000b00 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x4 numFds=2 numInts=38
+  FOURCC: 0x00000000 ('ZERO')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (1):
+    plane[0] comps(3): [t=1024 off=11 sz=5] [t=2048 off=5 sz=6] [t=4096 off=0 sz=5]
+      offB=0 incBits=16 strideB=512 w=256 h=256 totB=131072 sub=1x1
+=> [INFO] S10 AIMapper5 Raw Metadata Probe
+
+=== [G1 #28] Dualscreen WSI + YCbCr(16-bit P010 + filled NV12-UBWC) + S10 Driver AHBs (3A..3E) ===
+
+=== [3A] AHardwareBuffer YCbCr (NV21 / NV12 / P010) Render + OEM Compare ===
+  Case NV21(CPU_WRITE)   : tu_render=OK(vkFmt=0 extFmt=0x7b9d2b63) oem_render=OK(vkFmt=0 extFmt=0x287)
+    NV21(CPU_WRITE)    TL(Red)   Turnip=RGB(254,  0,  0) OEM=RGB(254,  0,  0)
+    NV21(CPU_WRITE)    TR(Green) Turnip=RGB(  0,255,  1) OEM=RGB(  0,255,  1)
+    NV21(CPU_WRITE)    BL(Blue)  Turnip=RGB(  0,  0,255) OEM=RGB(  0,  0,255)
+    NV21(CPU_WRITE)    BR(White) Turnip=RGB(255,255,255) OEM=RGB(255,255,255)
+    NV21(CPU_WRITE)    Turnip vs OEM max_channel_diff=0 (BIT-EXACT)
+  Case NV12(VID_ENC+CPU) : tu_render=OK(vkFmt=0 extFmt=0x3b9d2b63) oem_render=OK(vkFmt=0 extFmt=0x1fa)
+    NV12(VID_ENC+CPU)  TL(Red)   Turnip=RGB(254,  0,  0) OEM=RGB(254,  0,  0)
+    NV12(VID_ENC+CPU)  TR(Green) Turnip=RGB(  0,255,  1) OEM=RGB(  0,255,  1)
+    NV12(VID_ENC+CPU)  BL(Blue)  Turnip=RGB(  0,  0,255) OEM=RGB(  0,  0,255)
+    NV12(VID_ENC+CPU)  BR(White) Turnip=RGB(255,255,255) OEM=RGB(255,255,255)
+    NV12(VID_ENC+CPU)  Turnip vs OEM max_channel_diff=0 (BIT-EXACT)
+  Case NV12(VID_ENC_LIN) : tu_render=OK(vkFmt=0 extFmt=0x3b9d2b63) oem_render=OK(vkFmt=0 extFmt=0x1fa)
+    NV12(VID_ENC_LIN)  TL(Red)   Turnip=RGB(254,  0,  0) OEM=RGB(254,  0,  0)
+    NV12(VID_ENC_LIN)  TR(Green) Turnip=RGB(  0,255,  1) OEM=RGB(  0,255,  1)
+    NV12(VID_ENC_LIN)  BL(Blue)  Turnip=RGB(  0,  0,255) OEM=RGB(  0,  0,255)
+    NV12(VID_ENC_LIN)  BR(White) Turnip=RGB(255,255,255) OEM=RGB(255,255,255)
+    NV12(VID_ENC_LIN)  Turnip vs OEM max_channel_diff=0 (BIT-EXACT)
+  Case NV12(VID_ENC_UBWC): tu_render=OK(vkFmt=0 extFmt=0x3b9d2b63) oem_render=OK(vkFmt=0 extFmt=0x1fa)
+    NV12(VID_ENC_UBWC) TL(Red)   Turnip=RGB(254,  0,  0) OEM=RGB(254,  0,  0)
+    NV12(VID_ENC_UBWC) TR(Green) Turnip=RGB(  0,255,  1) OEM=RGB(  0,255,  1)
+    NV12(VID_ENC_UBWC) BL(Blue)  Turnip=RGB(  0,  0,255) OEM=RGB(  0,  0,255)
+    NV12(VID_ENC_UBWC) BR(White) Turnip=RGB(255,255,255) OEM=RGB(255,255,255)
+    NV12(VID_ENC_UBWC) Turnip vs OEM max_channel_diff=0 (BIT-EXACT)
+  Case P010(10bit+CPU)   : tu_render=OK(vkFmt=0 extFmt=0x3b9d2b6d) oem_render=OK(vkFmt=0 extFmt=0x68)
+    P010(10bit+CPU)    TL(Red)   Turnip16=(65535,    0,   30) OEM16=(65535,    0,   30)
+    P010(10bit+CPU)    TR(Green) Turnip16=(  503,65535,  518) OEM16=(  503,65535,  518)
+    P010(10bit+CPU)    BL(Blue)  Turnip16=(  555,    0,65535) OEM16=(  555,    0,65535)
+    P010(10bit+CPU)    BR(White) Turnip16=(65535,65503,65535) OEM16=(65535,65503,65535)
+    P010(10bit+CPU)    Turnip vs OEM 16-bit max_channel_diff=0 (BIT-EXACT-16)
+  Case P010(10bit+GPU_ONLY): tu_render=OK(vkFmt=0 extFmt=0x3b9d2b6d) oem_render=OK(vkFmt=0 extFmt=0x68)
+    P010(10bit+GPU_ONLY) TL(Red)   Turnip16=(65535,    0,   30) OEM16=(65535,    0,   30)
+    P010(10bit+GPU_ONLY) TR(Green) Turnip16=(  503,65535,  518) OEM16=(  503,65535,  518)
+    P010(10bit+GPU_ONLY) BL(Blue)  Turnip16=(  555,    0,65535) OEM16=(  555,    0,65535)
+    P010(10bit+GPU_ONLY) BR(White) Turnip16=(65535,65503,65535) OEM16=(65535,65503,65535)
+    P010(10bit+GPU_ONLY) Turnip vs OEM 16-bit max_channel_diff=0 (BIT-EXACT-16)
+  Case P010(10bit+VID_DEC): tu_render=OK(vkFmt=0 extFmt=0x3b9d2b6d) oem_render=OK(vkFmt=0 extFmt=0x68)
+    P010(10bit+VID_DEC) TL(Red)   Turnip16=(65535,    0,   30) OEM16=(65535,    0,   30)
+    P010(10bit+VID_DEC) TR(Green) Turnip16=(  503,65535,  518) OEM16=(  503,65535,  518)
+    P010(10bit+VID_DEC) BL(Blue)  Turnip16=(  555,    0,65535) OEM16=(  555,    0,65535)
+    P010(10bit+VID_DEC) BR(White) Turnip16=(65535,65503,65535) OEM16=(65535,65503,65535)
+    P010(10bit+VID_DEC) Turnip vs OEM 16-bit max_channel_diff=0 (BIT-EXACT-16)
+  RESULT [3A YCbCr AHB]: PASS
+
+=== [3B] UBWC Swapchain AHB (0x10000b00) MUTABLE + SRGB View (Turnip -> OEM) ===
+  OEM readback of Turnip SRGB-UBWC AHB: px[0]=(188,137,99,255) expected=(188,137,99,255) bad=0/65536
+  RESULT [3B SRGB UBWC Swapchain]: PASS
+
+=== [3C] Dual-Device Concurrent Multi-Context + 40x Lifecycle FD-Leak Audit ===
+  Dual-Device concurrent 40f: Dev0(1280x720)=PASS (7.2 ms) Dev1(640x480)=PASS (6.7 ms)
+  40x Device+BO+SyncFD lifecycle: fds 7 -> 7 (delta=0), RSS 95468 -> 95468 KiB (delta=+0 KiB)
+  RESULT [3C Dual-Device + FD-Leak]: PASS
+
+=== [3D] Full LSFG Pipeline: Timeline Wait-Before-Signal + SYNC_FD + PushDescTemplate + Multi-Wait ===
+  LSFG 45f (wait_count=1,2,3 + SYNC_FD + PushDesc + PushTemplate + CopyImage):
+    bad_frames=0/45  syncfd_err=0  tl_wait_err=0
+    Timeline submit-to-wake (includes GPU exec): avg=216.7 us  max=378.9 us  >40ms_spikes=0
+  RESULT [3D LSFG Multi-Thread Sync]: PASS
+
+=== [3E / S10] Driver-level AHB Import + Clear + OEM Readback (u_gralloc_aimapper.c) ===
+  [S10 RGBA8_UBWC    ] Turnip->OEM px=(64,128,191,255) exp~(64,128,191,255) -> PASS
+  [S10 RGBA8_FRONT   ] Turnip->OEM px=(64,128,191,255) exp~(64,128,191,255) -> PASS
+  [S10 RGBA8_FRONT_UB] Turnip->OEM px=(64,128,191,255) exp~(64,128,191,255) -> PASS
+  [S10 RGBA8_STORAGE ] Turnip->OEM px=(64,128,191,255) exp~(64,128,191,255) -> PASS
+  [S10 RGB565_UBWC   ] Turnip->OEM rgb565=0x4417 (8,32,23) exp~(8,32,23) -> PASS
+  RESULT [3E S10 Driver AHBs]: PASS
+
+=== STEP 3 SUMMARY: 3A=PASS 3B=PASS 3C=PASS 3D=PASS 3E=PASS ===
+=> [PASS] Dualscreen WSI + YCbCr(16-bit P010 + filled NV12-UBWC) + S10 Driver AHBs (3A..3E)
+
+=== [G1 #29] n6 / p11 AIMapper5 PLANE_LAYOUTS Bounds Rejection (7 fault modes) ===
+  [n6 aimapper_bounds mode=none                      ] vk_rc=0 rejected=NO (exp NO) -> PASS
+  [n6 aimapper_bounds mode=neg_offset                ] vk_rc=-1000072003 rejected=YES (exp YES) -> PASS
+  [n6 aimapper_bounds mode=huge_offset               ] vk_rc=-1000072003 rejected=YES (exp YES) -> PASS
+  [n6 aimapper_bounds mode=neg_stride                ] vk_rc=-1000072003 rejected=YES (exp YES) -> PASS
+  [n6 aimapper_bounds mode=neg_total                 ] vk_rc=-1000072003 rejected=YES (exp YES) -> PASS
+  [n6 aimapper_bounds mode=offset_plus_total_overflow] vk_rc=-1000072003 rejected=YES (exp YES) -> PASS
+  [n6 aimapper_bounds mode=sum_overflow_small_total  ] vk_rc=-1000072003 rejected=YES (exp YES) -> PASS
+=> [PASS] n6 AIMapper5 PLANE_LAYOUTS Bounds Rejection
+
+=== [G1 #30] WSI + LSFG Audit ===
+[g1] QF0 globalPriorityCount=3: 128 256 512
+[Qualcomm_OEM] QF0 globalPriorityCount=3: 128 256 512
+=== T8: VK_KHR_global_priority Contract [g1] ===
+  [PASS] priorityCount=3 (LOW=128, MEDIUM=256, HIGH=512; REALTIME absent)
+  [PASS] CreateDevice(prio=LOW): rc=0 (expect VK_SUCCESS)
+  [PASS] CreateDevice(prio=MEDIUM): rc=0 (expect VK_SUCCESS)
+  [PASS] CreateDevice(prio=HIGH): rc=0 (expect VK_SUCCESS)
+  [PASS] CreateDevice(prio=REALTIME): rc=-3 (expect error)
+=== T1: Reported AHB Usage -> Actual Mapper Compression + OEM Interop [g1] ===
+  [PASS] COLOR_SWAPCHAIN: tuUsage=0x10000300 oemUsage=0x10000300 (oem_rc=0) -> mapper comp=10 mod=0x0 (ubwc=1 exp=1)
+  [PASS] COLOR_STORAGE_SWAPCHAIN: tuUsage=0x1000300 oemUsage=0x300 (oem_rc=0) -> mapper comp=0 mod=0x0 (ubwc=0 exp=0)
+    [PASS] OEM readback: mid=(128,128,128) exp=(128,128,128) bad=0/65536
+  [PASS] COLOR_STORAGE_MUTABLE: tuUsage=0x1000300 oemUsage=0x300 (oem_rc=0) -> mapper comp=0 mod=0x0 (ubwc=0 exp=0)
+    [PASS] OEM readback: mid=(128,128,128) exp=(128,128,128) bad=0/65536
+=== TOTAL WSI/PRIORITY AUDIT FAILURES [g1]: 0 ===
+=> [PASS] WSI + LSFG Audit
+
+=== [G1 #31] Autotune A5 Workload Gen Reset (5 repeats) ===
+[A5 rep=0] f0..f7 (ms): 0.264 0.049 0.202 0.062 0.040 0.138 0.052 0.040 | f0=0.264 med(f1..f5)=0.062 ms
+[A5 rep=1] f0..f7 (ms): 0.108 0.048 0.128 0.057 0.041 0.133 0.056 0.050 | f0=0.108 med(f1..f5)=0.057 ms
+[A5 rep=2] f0..f7 (ms): 0.097 0.047 0.200 0.057 0.041 0.138 0.050 0.039 | f0=0.097 med(f1..f5)=0.057 ms
+[A5 rep=3] f0..f7 (ms): 0.115 0.065 0.039 0.091 0.056 0.052 0.189 0.053 | f0=0.115 med(f1..f5)=0.056 ms
+[A5 rep=4] f0..f7 (ms): 0.099 0.050 0.044 0.136 0.053 0.109 0.231 0.061 | f0=0.099 med(f1..f5)=0.053 ms
+[A5 SUMMARY] repeats=5 median_f0=0.108 ms (< 0.350 ms) median_of_med(f1..f5)=0.057 ms (< 0.250 ms) -> PASS
+=> [PASS] Autotune A5 Workload Gen Reset (5 repeats)
+
+=== [G1 #32] Patch33 GMEM Preemption RB_CLEAR_TARGET (TU_DEBUG=gmem) ===
+PREEMPT_RB_CLEAR (no_preempt=0 TU_DEBUG=gmem): bad_frames=0/24 rb1_submits=418 preempt=0x9CF7A->0x9D2AA (dPreempt=816) -> PASS
+=> [PASS] Patch33 GMEM Preemption RB_CLEAR_TARGET (TU_DEBUG=gmem)
+
+=== [G1 #33] V3-4 4-MRT + D24S8 GMEM Preemption Integrity (TU_DEBUG=gmem) ===
+PREEMPT_MRT4 (no_preempt=0 TU_DEBUG=gmem): bad_frames=0/20 rt_bad=[0,0,0,0] rb1_submits=2031 preempt=0x9D2AC->0x9D6CC (dPreempt=1056) ref=[ce2f25339a0d3425,af21122dc0396a8f,b8b60ea95ae88b7a,77fe1babd8d70b25] -> PASS
+=> [PASS] V3-4 4-MRT + D24S8 GMEM Preemption Integrity (TU_DEBUG=gmem)
+
+=== [G1 #34] A7xx RB2 0x88f0 Cross-Context GMEM Clear/Store Integrity (TU_DEBUG=gmem,nolrz) ===
+RB2_0x88F0_GMEM_CLEAR: submits=1920 phase1_bad=0 phase2_bad=0 -> PASS
+=> [PASS] A7xx RB2 0x88f0 Cross-Context GMEM Clear/Store Integrity (TU_DEBUG=gmem,nolrz)
+[DEVICE POST] mWakefulness=Dozing | gpuclk=1150000000 min_pwr=1 max_pwr=0 | temp=34529mC | preempt=0x9D6CD | busy=40 %
+
+================================================================
+GATE G1 SUMMARY: ASSERTED=34 EXPECTED=34 PASSED=34 FAILED=0 | INFO_PROBES=2
+================================================================
+=== Device cleanup (Rule 9 / G9) ===
+[MESA_PROPS POST] all debug.mesa.* empty (verified via getprop)
+[GPUFAULTS POST] 0 0 0 0 0 0 0 0
+End     : 2026-12-18T23:59:22+01:00
+
+>>> Running emu_vk_bench + peanuts_vk_bench on NO-STRICT build <<<
+<TMP>\v35_parity.yIDPY6\nostrict.so: 1 file pushed, 0 skipped. 74.1 MB/s (10782520 bytes in 0.139s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\bench\emu_vk_bench: 1 file pushed, 0 skipped. 174.0 MB/s (233408 bytes in 0.001s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\bench\peanuts_vk_bench: 1 file pushed, 0 skipped. 107.5 MB/s (120240 bytes in 0.001s)
+  [NO-STRICT] gpufaults before benches: 0 0 0 0 0 0 0 0
+  --- [NO-STRICT] emu_vk_bench ---
+EMU SW1_SHADER_COLD_MS           = 97.024 ms (22 Switch pipelines)
+EMU SW2_DRAW_STORM_CPU_MS       = 4.135 ms/frame (3000 draws, 6 submits, dyn-state)
+EMU SW2_DRAW_STORM_TOTAL_MS     = 10.844 ms/frame (92.2 FPS)
+EMU SW3_DOCKED_1080P_FRAME_MS   = 9.419 ms/frame (106.2 FPS, avgRGB=(80,70,69) cov=99% px=0xff547680 sum=0xcab3af97)
+EMU SW4_ASTC_TEX_STREAM_MS      = 7.652 ms/op (48 MiB GPU + 8 MiB stg, cksum=0x2d2af928)
+EMU N3DS1_TEV_COLD_MS            = 77.547 ms (19 3DS PICA200 pipelines)
+EMU N3DS2_DUAL_4X_FRAME_MS      = 35.248 ms/frame (28.4 FPS, top=(61,61,81)@99% bot=(82,85,80)@100% topPx=0xff6f6c68)
+EMU N3DS3_PICA_BATCH_CPU_MS     = 2.903 ms/frame (2000 batches, 8 submits)
+EMU N3DS3_PICA_BATCH_TOTAL_MS   = 7.580 ms/frame (131.9 FPS)
+EMU N3DS4_HD_TEX_PACK_MS        = 10.208 ms/op (64 MiB HD Morton + 8 MiB stg, cksum=0xd3c6a6f0)
+  [NO-STRICT] emu_vk_bench rc=0 gpufaults=0 0 0 0 0 0 0 0
+  --- [NO-STRICT] peanuts_vk_bench ---
+PEANUTS_READINESS: 11/11 PASS (api=1.4.370 dynRend=1 timeline=1 map2=1 placed=1 pushDesc=1 vtxDyn=1 gpl=1 exts=169)
+PN PN1_MK8D_1080P_FRAME_MS      = 71.965 ms/frame (13.9 FPS | encCPU=5.126 ms: push=0.561 pipe=0.304 pass=2.404 draw=1.124 | avgRGB=(65,55,63)@99%)
+PN PN2_MK8D_ENC_CPU_MS          = 4.179 ms/frame (tot=12.466 ms / 80.2 FPS | push=0.520 pipe=0.263 pass=1.749 draw=1.006 sub=8.284)
+  [NO-STRICT] peanuts_vk_bench rc=0 gpufaults=0 0 0 0 0 0 0 0
+
+>>> Running Gate G1 + multi-varying benches on STRICT build <<<
+================================================================
+Turnip Duo Gate G1 — Full Correctness & Silicon Battery (v5)
+Command : <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/run_g1_correctness_gate.sh <BUILD_ROOT>/release151_g2a/out/Turnip-Duo-v15.1.zip <PARITY_TMP>/g1_strict.log
+Driver  : <BUILD_ROOT>/release151_g2a/out/Turnip-Duo-v15.1.zip
+SO SHA  : 8316062984432938df6ccb997eba1fca56e1f25dcb2f3ae0a3cf35ce0ad5e8d7
+OEM SHA : 79b53ba1474fba7ecac1d108ccd60a8c1c23f7decdddcabbc2f5e33df3895c6f  /vendor/lib64/hw/vulkan.adreno.so
+Start   : 2026-12-18T23:59:30+01:00
+================================================================
+[MESA_PROPS PRE] all debug.mesa.* empty (verified via getprop)
+[GPUFAULTS PRE] 0 0 0 0 0 0 0 0
+[DEVICE PRE] mWakefulness=Dozing | gpuclk=1075000000 min_pwr=1 max_pwr=0 | temp=35298mC | preempt=0x9D6CD | busy=87 %
+=== Test Binary SHA-256s (m17/T11) ===
+95d2a2f68960600e6465bd10b0f393e4dfe4eaa5ed1c8d55f89c228b8cee690f  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_c1_zero_init_recycle
+4bd2a4f92d0299f22fceb2c28b58b53bb2fb73c85c9bef2c8cc40d181b6b6a02  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_c2_cache_key
+0e4fdac81dac9985f905c6091b2cd91a019ddd9b837642170bd330ae961a0a8a  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_phase2_defects
+cc60873212e4fb4bca30e3a302903a1e2536fc804620c731a52e74d19a448720  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_s1_s4_silicon
+1ac69112cf8b5142ee1afb257471691096f4183ba33899880fa5acb81efe9365  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_s6_s14_and_extra
+1415ec73ea23d5ff3360c770177fb16d189bbf05752d91604d409dbe7b2d1090  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_s10_decode_planes
+66934cccc41b34aea212f643920f0dd4fc06ffdbf3120d8c28bde862ddfa9930  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_dualscreen_wsi
+9076da9c258ac1b089bc81695f95b55a6c507c716942f8998c8e88b46d3b3004  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_wsi_lsfg_audit
+a6bca474ba0db86628664ba4f820607389e439f2045215b7888f57c8a47aaf08  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_a5_workload_gen
+647916d65a3bfaa209ca18a65fb9e772fbfe66249c2afaa9f91a55ff34a04403  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_preempt_rb_clear
+3498335962a0983508fa057f1968b96f1bd955ced62e73245e91162a5771263a  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_preempt_mrt4
+27fd90c8c5f93b1f5d54a6ac5ee12f83bffcb38eb6520ec02112b1f51a6ba468  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_c7_swapchain
+06a00346ebb2ede2515be21a2139e14a8b7f117c11d66c0c0cd650e709a444e7  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_c5_v3_parity
+4ba96e0ba7ace62cd58a354885c4cf7d5b3f98a668b65252a72b4ec0cee7ba63  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_rb2_0x88f0_gmem_clear
+9c9ae25b905cab3850683e50d58c1fbfc89997f7a951ab2c349143d141017ea8  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_cache_wipe_stress
+9112c82ca5408151c8979c567b31fe797508ad0969f402465f8ecc5ee673b7bd  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/test_aimapper_bounds
+77ded20c6e94a4764f1d22185d5adbdb00682f0d9f5e2f32e996decf5f6d12f5  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/libvk_icd_override.so
+fa9eb035e0bd852245d0c45fbf4fe58d2577896adb2073729ff62af1e549aecc  <DRIVERS_ROOT>/handover/astra148/s12test/boundary-tests/bin/libaimapper_fault_inject.so
+<TMP>\gate_g1_driver.so: 1 file pushed, 0 skipped. 70.8 MB/s (10683144 bytes in 0.144s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\at.vert.spv: 1 file pushed, 0 skipped. 11.1 MB/s (2644 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\bigconst.frag.spv: 1 file pushed, 0 skipped. 4.5 MB/s (924 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\bigconst.vert.spv: 1 file pushed, 0 skipped. 6.6 MB/s (1632 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\botw_alias_read.comp.spv: 1 file pushed, 0 skipped. 6.6 MB/s (1408 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\botw_alias_write.comp.spv: 1 file pushed, 0 skipped. 5.4 MB/s (1212 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\botw_pass.frag.spv: 1 file pushed, 0 skipped. 7.3 MB/s (1672 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\botw_pass.vert.spv: 1 file pushed, 0 skipped. 9.4 MB/s (1828 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\botw_uche.comp.spv: 1 file pushed, 0 skipped. 10.9 MB/s (2688 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c13_pow.comp.spv: 1 file pushed, 0 skipped. 8.2 MB/s (2064 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c2_trig_mulhi.comp.spv: 1 file pushed, 0 skipped. 6.0 MB/s (1564 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c2_vs_ubo.frag.spv: 1 file pushed, 0 skipped. 1.7 MB/s (444 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c2_vs_ubo.vert.spv: 1 file pushed, 0 skipped. 8.1 MB/s (2200 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c3_fsq.vert.spv: 1 file pushed, 0 skipped. 5.7 MB/s (1192 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c3_interp.frag.spv: 1 file pushed, 0 skipped. 8.1 MB/s (1552 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c3_interp.vert.spv: 1 file pushed, 0 skipped. 7.6 MB/s (1440 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c3_sample_count.frag.spv: 1 file pushed, 0 skipped. 3.9 MB/s (752 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c4_read.comp.spv: 1 file pushed, 0 skipped. 10.7 MB/s (2140 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c4_write.comp.spv: 1 file pushed, 0 skipped. 5.2 MB/s (1300 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c5_sky_const.frag.spv: 1 file pushed, 0 skipped. 2.3 MB/s (452 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c5v3_fragcoord_xy.frag.spv: 1 file pushed, 0 skipped. 4.4 MB/s (848 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c5v3_fragdepth.frag.spv: 1 file pushed, 0 skipped. 2.2 MB/s (540 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c5v3_sky.vert.spv: 1 file pushed, 0 skipped. 7.8 MB/s (1948 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c6_binning.frag.spv: 1 file pushed, 0 skipped. 2.2 MB/s (444 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\c6_binning.vert.spv: 1 file pushed, 0 skipped. 37.2 MB/s (7708 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\cache_stress.comp.spv: 1 file pushed, 0 skipped. 4.4 MB/s (972 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\dynvi.frag.spv: 1 file pushed, 0 skipped. 2.0 MB/s (444 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\dynvi.vert.spv: 1 file pushed, 0 skipped. 5.7 MB/s (1272 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\fsq.vert.spv: 1 file pushed, 0 skipped. 7.1 MB/s (1428 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\geom.vert.spv: 1 file pushed, 0 skipped. 16.6 MB/s (3388 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\heavy.frag.spv: 1 file pushed, 0 skipped. 8.4 MB/s (2356 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\ib300.comp.spv: 1 file pushed, 0 skipped. 4.2 MB/s (976 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\lsfg_flow.comp.spv: 1 file pushed, 0 skipped. 6.6 MB/s (1788 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\lsfg_interp.comp.spv: 1 file pushed, 0 skipped. 10.3 MB/s (2200 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\mrt1.frag.spv: 1 file pushed, 0 skipped. 5.4 MB/s (1096 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\mrt4.frag.spv: 1 file pushed, 0 skipped. 8.2 MB/s (1732 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\mrt4.vert.spv: 1 file pushed, 0 skipped. 11.2 MB/s (2352 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\quad.vert.spv: 1 file pushed, 0 skipped. 6.5 MB/s (1360 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\rect.frag.spv: 1 file pushed, 0 skipped. 3.3 MB/s (648 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\rect.vert.spv: 1 file pushed, 0 skipped. 9.5 MB/s (1980 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s12_bigconst_vs.vert.spv: 1 file pushed, 0 skipped. 211.3 MB/s (53300 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s1_read.comp.spv: 1 file pushed, 0 skipped. 11.2 MB/s (2248 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s1_write.comp.spv: 1 file pushed, 0 skipped. 7.2 MB/s (1380 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s2_trig.comp.spv: 1 file pushed, 0 skipped. 7.9 MB/s (1856 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s3_mulhi.comp.spv: 1 file pushed, 0 skipped. 11.9 MB/s (2612 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s4_occ.vert.spv: 1 file pushed, 0 skipped. 8.3 MB/s (1780 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s4_skybox.frag.spv: 1 file pushed, 0 skipped. 3.1 MB/s (632 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s4_skybox.vert.spv: 1 file pushed, 0 skipped. 8.0 MB/s (1588 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s7_s8_quad.frag.spv: 1 file pushed, 0 skipped. 1.4 MB/s (444 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\s7_s8_quad.vert.spv: 1 file pushed, 0 skipped. 7.9 MB/s (1968 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\tex_sample.frag.spv: 1 file pushed, 0 skipped. 2.6 MB/s (624 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\spv\wsi_lsfg_flow.comp.spv: 1 file pushed, 0 skipped. 13.1 MB/s (2640 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_c1_zero_init_recycle: 1 file pushed, 0 skipped. 74.8 MB/s (17264 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_c2_cache_key: 1 file pushed, 0 skipped. 64.2 MB/s (16072 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_phase2_defects: 1 file pushed, 0 skipped. 166.0 MB/s (40200 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_s1_s4_silicon: 1 file pushed, 0 skipped. 137.2 MB/s (31440 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_s6_s14_and_extra: 1 file pushed, 0 skipped. 214.7 MB/s (57816 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_s10_decode_planes: 1 file pushed, 0 skipped. 48.0 MB/s (11016 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_dualscreen_wsi: 1 file pushed, 0 skipped. 142.1 MB/s (53288 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_wsi_lsfg_audit: 1 file pushed, 0 skipped. 101.7 MB/s (22992 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_a5_workload_gen: 1 file pushed, 0 skipped. 170.7 MB/s (39592 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_preempt_rb_clear: 1 file pushed, 0 skipped. 116.0 MB/s (25544 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_preempt_mrt4: 1 file pushed, 0 skipped. 125.2 MB/s (27904 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_c7_swapchain: 1 file pushed, 0 skipped. 89.3 MB/s (19280 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_c5_v3_parity: 1 file pushed, 0 skipped. 120.6 MB/s (28128 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_rb2_0x88f0_gmem_clear: 1 file pushed, 0 skipped. 58.6 MB/s (15672 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_cache_wipe_stress: 1 file pushed, 0 skipped. 71.6 MB/s (21424 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\test_aimapper_bounds: 1 file pushed, 0 skipped. 45.9 MB/s (9608 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\libvk_icd_override.so: 1 file pushed, 0 skipped. 37.1 MB/s (7496 bytes in 0.000s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\libaimapper_fault_inject.so: 1 file pushed, 0 skipped. 33.1 MB/s (7048 bytes in 0.000s)
+
+=== [G1 #1] C1 Zero-Init BO Recycle (100 img + 20 buf) ===
+[C1] Driver=/data/local/tmp/duo_test/driver.so zeroInitializeDeviceMemory=1
+[C1 SUMMARY] img_fails=0/100 buf_fails=0/20 -> PASS
+=> [PASS] C1 Zero-Init BO Recycle (100 img + 20 buf)
+
+=== [G1 #2] C2 Shader Disk Cache Key (4 ir3 switches, shared cache) ===
+  [C2 base] UUID=3bd468e80bd7d96129c2a1751b54095d compiles=4
+  [C2 IR3_TRIG_WA=1] UUID=1686f6739052b344f14c3e52e023c559 compiles=4
+  [C2 IR3_NO_NATIVE_MULHI=1] UUID=c0a09dba30d852ad81c2a7e702c10b9a compiles=4
+  [C2 IR3_VS_PREAMBLE=1] UUID=330a5d06e0609e1a7103cba3913e0452 compiles=4
+  [C2 IR3_NO_UBO_PREFETCH_PRIO=1] UUID=c9e7f4df70cf374efb12559570d769b7 compiles=4
+  [C2] distinct UUIDs = 5 / 5
+=> [PASS] C2 Shader Disk Cache Key
+
+=== [G1 #3] Phase2 c3 ===
+=== [C3] 4x MSAA sampleShadingEnable=1, minSampleShading=1.0, NO sample input ===
+  [C3] FS invocations=16384 expected=16384 (4.00x per pixel) -> PASS
+=> [PASS] Phase2 c3
+
+=== [G1 #4] Phase2 c4 ===
+=== [C4] Sparse-aliased global barrier: RECORD -> BIND -> SUBMIT ===
+  [C4] record->bind->submit 16x262144 mismatches=0 (first idx=0 got=0x00000000 exp=0x00000000) -> PASS
+=> [PASS] Phase2 c4
+
+=== [G1 #5] Phase2 c5 ===
+=== [C5 + S4] Patch 43: user depth clamp (a), depth bias (b), gl_FragCoord.z (c), Sky-High Sundae EQUAL (d) ===
+  [C5a] user clamp [0,1] + vp [0,0.5]: depth=0.500000 (exp 0.500000) -> PASS
+  [C5b] depthBiasEnable(-500000): depth=0.940395 (exp < 0.99, biased near-ward) -> PASS
+  [C5c/S4] gl_FragCoord.z on z==w: 1.000001 (exp 1.000000) -> PASS
+  [C5d] Sky-High Sundae EQUAL pass (w=13.731): bad=0/4096 -> PASS
+=> [PASS] Phase2 c5
+
+=== [G1 #6] Phase2 c9 ===
+=== [C9] Patch 16: MUTABLE_FORMAT without format list MUST NOT add UBWC bit 0x10000000 ===
+  [C9] MUTABLE(no list)=0x300 (ubwc=0? PASS) | MUTABLE(UNORM+SRGB)=0x10000300 (ubwc=1? PASS) | MUTABLE(UNORM+R32U)=0x320 (ubwc=0? PASS)
+=> [PASS] Phase2 c9
+
+=== [G1 #7] Phase2 c13 ===
+=== [C13] Patch 40: pow(negative, 16/32/64) MUST return NaN ===
+  [C13 RESULT] neg-base NaN fails=0/9 | pow(max(2,0),16)=65536.0 -> PASS
+=> [PASS] Phase2 c13
+
+=== [G1 #8] Phase2 c16 ===
+=== [C16] Patch 32: VK_EXT_memory_budget keeps cached BO bytes in heapUsage ===
+  [C16] heapUsage: before=0 MiB -> alloc=24 MiB -> cached_free=24 MiB (held? PASS) -> destroyed=0 MiB (drained? PASS)
+=> [PASS] Phase2 c16
+
+=== [G1 #9] V3-2 / V4-7 / C7+m2 Real Swapchain vkQueuePresentKHR (defer + device-lost + bounded fallback) ===
+=== [V3-2 / C7-1] Real Swapchain vkQueuePresentKHR with 200ms delayed deferred signal ===
+  [loader] device='Turnip Adreno (TM) 722' api=0x404172 driverVer=0x6863063
+  [C7-1] present_rc=0 (exp 0) wait_ms=201.9 (exp>=170) reader_rc=0 fence_fd=48 fence_signaled=1 next_acquire_rc=0 (exp 0) -> PASS
+=== [V3-2 / C7-2] Real Swapchain vkQueuePresentKHR device-lost wake (0 GPU faults) ===
+  [loader] device='Turnip Adreno (TM) 722' api=0x404172 driverVer=0x6863063
+  [C7-2] present_rc=-4 (exp VK_ERROR_DEVICE_LOST=-4) wait_ms=121.0 -> PASS
+=== [V4-7 / C7-3] Real Swapchain vkQueuePresentKHR never-signaled timeline (bounded soft fallback) ===
+  [loader] device='Turnip Adreno (TM) 722' api=0x404172 driverVer=0x6863063
+  [C7-3 / p4] p1_rc=0 wait1_ms=500.6 fd1=-1 | acq2=0 p2_rc=0 wait2_ms=500.3 fd2=-1 (bound=500) -> PASS
+[C7-SWAPCHAIN SUMMARY] fails=0 -> PASS
+=> [PASS] V3-2 / V4-7 / C7+m2 Real Swapchain vkQueuePresentKHR (defer + device-lost + bounded fallback)
+
+=== [G1 #10] V3-3 / C5+m1+n4 Far-Plane Parity (FragCoord.xy + mono<->GPL + D24/D32 bias + FragDepth) ===
+=== [V3-3 / C5-A] Pre-pass (no gl_FragCoord) + EQUAL pass (reads gl_FragCoord.xy) ===
+  [C5-A w=13.731] bad_px=0/16384 -> PASS
+  [C5-A w=1.371] bad_px=0/16384 -> PASS
+  [C5-A w=53.190] bad_px=0/16384 -> PASS
+  [C5-A w=1007.430] bad_px=0/16384 -> PASS
+=== [V3-3 / C5-B] GPL Pre-Rast Library Fast-Link vs Monolithic Optimized Pipeline ===
+  [C5-B mono->GPL w=13.731] bad_px=0/16384 -> PASS
+  [C5-B GPL->mono w=13.731] bad_px=0/16384 -> PASS
+  [C5-B mono->GPL w=1.371] bad_px=0/16384 -> PASS
+  [C5-B GPL->mono w=1.371] bad_px=0/16384 -> PASS
+  [C5-B mono->GPL w=53.190] bad_px=0/16384 -> PASS
+  [C5-B GPL->mono w=53.190] bad_px=0/16384 -> PASS
+  [C5-B mono->GPL w=1007.430] bad_px=0/16384 -> PASS
+  [C5-B GPL->mono w=1007.430] bad_px=0/16384 -> PASS
+=== [V3-3 / m1 / C5-C] Dynamic VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE small-bias error measurement ===
+  [C5-C D24 bias=     0] raw=0xffffff depth=1.00000000 exp=1.00000000 err=0.00e+00 (0.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D24 bias=    -1] raw=0xffffff depth=1.00000000 exp=0.99999994 err=5.96e-08 (1.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D24 bias=    -4] raw=0xffffff depth=1.00000000 exp=0.99999976 err=2.38e-07 (4.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D24 bias=    -8] raw=0xffffff depth=1.00000000 exp=0.99999952 err=4.77e-07 (8.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D24 bias=   -16] raw=0xffffff depth=1.00000000 exp=0.99999905 err=9.54e-07 (16.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D24 bias=   -32] raw=0xffffef depth=0.99999905 exp=0.99999809 err=9.54e-07 (16.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D24 bias=   -64] raw=0xffffcf depth=0.99999714 exp=0.99999619 err=9.54e-07 (16.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D24 bias=  -100] raw=0xffffab depth=0.99999499 exp=0.99999404 err=9.54e-07 (16.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D24 bias= -1000] raw=0xfffc27 depth=0.99994135 exp=0.99994040 err=9.54e-07 (16.0 D24 steps, bound<=17.5) -> PASS
+  [C5-C D32 bias=     0] depth=1.00000000 exp=1.00000000 err=0.00e+00 (bound<=1.5e-6) -> PASS
+  [C5-C D32 bias=    -1] depth=1.00000000 exp=0.99999988 err=1.19e-07 (bound<=1.5e-6) -> PASS
+  [C5-C D32 bias=    -4] depth=1.00000000 exp=0.99999952 err=4.77e-07 (bound<=1.5e-6) -> PASS
+  [C5-C D32 bias=    -8] depth=1.00000000 exp=0.99999905 err=9.54e-07 (bound<=1.5e-6) -> PASS
+  [C5-C D32 bias=   -16] depth=0.99999905 exp=0.99999809 err=9.54e-07 (bound<=1.5e-6) -> PASS
+  [C5-C D32 bias=   -32] depth=0.99999714 exp=0.99999619 err=9.54e-07 (bound<=1.5e-6) -> PASS
+  [C5-C D32 bias=   -64] depth=0.99999332 exp=0.99999237 err=9.54e-07 (bound<=1.5e-6) -> PASS
+  [C5-C D32 bias=  -100] depth=0.99998903 exp=0.99998808 err=9.54e-07 (bound<=1.5e-6) -> PASS
+  [C5-C D32 bias= -1000] depth=0.99988174 exp=0.99988079 err=9.54e-07 (bound<=1.5e-6) -> PASS
+=== [n4 / C5-D] Far-plane VS + gl_FragDepth=0.90 on viewport [0.2, 0.8] (depthClampEnable=FALSE) ===
+  [C5-D n4] gl_FragDepth=0.90 on vp=[0.2,0.8]: got=0.900000 (exp 0.900000; 0.800000 means clamped to vp) -> PASS
+[C5-V3 SUMMARY] fails=0 -> PASS
+=> [PASS] V3-3 / C5+m1+n4 Far-Plane Parity (FragCoord.xy + mono<->GPL + D24/D32 bias + FragDepth)
+
+=== [G1 #11] Phase2 c6 (binning vs draw VS exact matrix op parity) ===
+=== [C6] Compile PV=P*V; pos=(PV*M)*p; vOther=PV*vec4(...) for binning vs draw disasm ===
+  [C6] Pipeline compiled (check MESA_LOG_FILE disasm for binning vs draw VS parity)
+  [C6] draw_VS fmul/fma=108 | binning_VS fmul/fma=96 | diff=12 (exact gate: diff==12) -> PASS
+=> [PASS] Phase2 c6
+
+=== [G1 #12] Silicon s1 ===
+=== [S1] Patch 41: 100,000x compute-write -> barrier (CCHE inv, no extra WFI) -> texelFetch ===
+  S1 result: iters=100000 errs=0 first_iter=0 first_got=0x00000000 first_exp=0x00000000 -> PASS
+=> [PASS] Silicon s1
+
+=== [G1 #13] Silicon s2 (IR3_TRIG_WA=0 vs IR3_TRIG_WA=1 explicit comparison — n10) ===
+=== [S2] Patch 39: sin/cos edge cases (IR3_TRIG_WA=0) ===
+  +0.0     | sin=           0 (0x00000000) ref=           0 err= 0.00e+00 | cos=           1 (0x3f800000) ref=           1 err= 0.00e+00 | OK
+  -0.0     | sin=          -0 (0x80000000) ref=          -0 err= 0.00e+00 | cos=           1 (0x3f800000) ref=           1 err= 0.00e+00 | OK
+  +1.0     | sin=    0.841471 (0x3f576aa3) ref=    0.841471 err= 5.96e-08 | cos=    0.540302 (0x3f0a5140) ref=    0.540302 err= 0.00e+00 | OK
+  -1.0     | sin=   -0.841471 (0xbf576aa3) ref=   -0.841471 err= 5.96e-08 | cos=    0.540302 (0x3f0a5140) ref=    0.540302 err= 0.00e+00 | OK
+  +pi      | sin=-8.74228e-08 (0xb3bbbd2d) ref=-8.74228e-08 err= 7.11e-15 | cos=          -1 (0xbf800000) ref=          -1 err= 0.00e+00 | OK
+  -pi      | sin= 8.74228e-08 (0x33bbbd2d) ref= 8.74228e-08 err= 7.11e-15 | cos=          -1 (0xbf800000) ref=          -1 err= 0.00e+00 | OK
+  +1e3     | sin=    0.826879 (0x3f53ae5f) ref=     0.82688 err= 1.19e-07 | cos=    0.562379 (0x3f0ff813) ref=    0.562379 err= 0.00e+00 | OK
+  -1e3     | sin=   -0.826879 (0xbf53ae5f) ref=    -0.82688 err= 1.19e-07 | cos=    0.562379 (0x3f0ff813) ref=    0.562379 err= 0.00e+00 | OK
+  +1e6     | sin=   -0.349993 (0xbeb33259) ref=   -0.349993 err= 0.00e+00 | cos=    0.936752 (0x3f6fcefd) ref=    0.936752 err= 0.00e+00 | OK
+  -1e6     | sin=    0.349993 (0x3eb33259) ref=    0.349993 err= 0.00e+00 | cos=    0.936752 (0x3f6fcefd) ref=    0.936752 err= 0.00e+00 | OK
+  +1e7     | sin=    0.420548 (0x3ed7520a) ref=    0.420548 err= 0.00e+00 | cos=    -0.90727 (0xbf6842df) ref=    -0.90727 err= 0.00e+00 | OK
+  -1e7     | sin=   -0.420548 (0xbed7520a) ref=   -0.420548 err= 0.00e+00 | cos=    -0.90727 (0xbf6842df) ref=    -0.90727 err= 0.00e+00 | OK
+  +1e10    | sin=   -0.487511 (0xbef99b07) ref=   -0.487506 err= 4.86e-06 | cos=    0.873117 (0x3f5f8497) ref=     0.87312 err= 2.74e-06 | OK
+  -1e10    | sin=    0.487511 (0x3ef99b07) ref=    0.487506 err= 4.86e-06 | cos=    0.873117 (0x3f5f8497) ref=     0.87312 err= 2.74e-06 | OK
+  +1e20    | sin= 1.17033e-08 (0x32490fda) ref=    0.656577 err= 6.57e-01 | cos=           1 (0x3f800000) ref=    0.754259 err= 2.46e-01 | OK
+  +1e30    | sin= 1.17033e-08 (0x32490fda) ref=   -0.791163 err= 7.91e-01 | cos=           1 (0x3f800000) ref=   -0.611605 err= 1.61e+00 | OK
+  -1e30    | sin=-1.17033e-08 (0xb2490fda) ref=    0.791163 err= 7.91e-01 | cos=           1 (0x3f800000) ref=   -0.611605 err= 1.61e+00 | OK
+  +FLT_MAX | sin= 1.17033e-08 (0x32490fda) ref=   -0.521877 err= 5.22e-01 | cos=           1 (0x3f800000) ref=    0.853021 err= 1.47e-01 | OK
+  -FLT_MAX | sin=-1.17033e-08 (0xb2490fda) ref=    0.521877 err= 5.22e-01 | cos=           1 (0x3f800000) ref=    0.853021 err= 1.47e-01 | OK
+  subnorm  | sin=           0 (0x00000000) ref= 9.99995e-41 err= 1.00e-40 | cos=           1 (0x3f800000) ref=           1 err= 0.00e+00 | OK
+  +inf     | sin=         nan (0x7fc00000) ref=         nan err=      nan | cos=         nan (0x7fc00000) ref=         nan err=      nan | OK
+  -inf     | sin=         nan (0x7fc00000) ref=         nan err=      nan | cos=         nan (0x7fc00000) ref=         nan err=      nan | OK
+  NaN      | sin=         nan (0x7fc00000) ref=         nan err=      nan | cos=         nan (0x7fc00000) ref=         nan err=      nan | OK
+  [S2 SUMMARY] IR3_TRIG_WA=0 checked=23 fails=0 -> PASS
+=== [S2] Patch 39: sin/cos edge cases (IR3_TRIG_WA=1) ===
+  +0.0     | sin=           0 (0x00000000) ref=           0 err= 0.00e+00 | cos=           1 (0x3f800000) ref=           1 err= 0.00e+00 | OK
+  -0.0     | sin=           0 (0x00000000) ref=          -0 err= 0.00e+00 | cos=           1 (0x3f800000) ref=           1 err= 0.00e+00 | OK
+  +1.0     | sin=    0.841471 (0x3f576aa5) ref=    0.841471 err= 5.96e-08 | cos=    0.540302 (0x3f0a513d) ref=    0.540302 err= 1.79e-07 | OK
+  -1.0     | sin=   -0.841471 (0xbf576aa3) ref=   -0.841471 err= 5.96e-08 | cos=    0.540302 (0x3f0a5140) ref=    0.540302 err= 0.00e+00 | OK
+  +pi      | sin= 8.74228e-08 (0x33bbbd2d) ref=-8.74228e-08 err= 1.75e-07 | cos=          -1 (0xbf800000) ref=          -1 err= 0.00e+00 | OK
+  -pi      | sin= 8.74228e-08 (0x33bbbd2d) ref= 8.74228e-08 err= 7.11e-15 | cos=          -1 (0xbf800000) ref=          -1 err= 0.00e+00 | OK
+  +1e3     | sin=     0.82686 (0x3f53ad21) ref=     0.82688 err= 1.91e-05 | cos=    0.562407 (0x3f0ff9e7) ref=    0.562379 err= 2.79e-05 | OK
+  -1e3     | sin=   -0.826861 (0xbf53ad23) ref=    -0.82688 err= 1.90e-05 | cos=    0.562407 (0x3f0ff9e4) ref=    0.562379 err= 2.77e-05 | OK
+  +1e6     | sin=   -0.382683 (0xbec3ef13) ref=   -0.349993 err= 3.27e-02 | cos=     0.92388 (0x3f6c835e) ref=    0.936752 err= 1.29e-02 | OK
+  -1e6     | sin=    0.382683 (0x3ec3ef13) ref=    0.349993 err= 3.27e-02 | cos=     0.92388 (0x3f6c835e) ref=    0.936752 err= 1.29e-02 | OK
+  +1e7     | sin=    0.707107 (0x3f3504f0) ref=    0.420548 err= 2.87e-01 | cos=   -0.707107 (0xbf3504f4) ref=    -0.90727 err= 2.00e-01 | OK
+  -1e7     | sin=   -0.707107 (0xbf3504f3) ref=   -0.420548 err= 2.87e-01 | cos=   -0.707107 (0xbf3504f2) ref=    -0.90727 err= 2.00e-01 | OK
+  +1e10    | sin= 8.74228e-08 (0x33bbbd2d) ref=   -0.487506 err= 4.88e-01 | cos=          -1 (0xbf800000) ref=     0.87312 err= 1.87e+00 | OK
+  -1e10    | sin= 8.74228e-08 (0x33bbbd2d) ref=    0.487506 err= 4.88e-01 | cos=          -1 (0xbf800000) ref=     0.87312 err= 1.87e+00 | OK
+  +1e20    | sin= 8.74228e-08 (0x33bbbd2d) ref=    0.656577 err= 6.57e-01 | cos=          -1 (0xbf800000) ref=    0.754259 err= 1.75e+00 | OK
+  +1e30    | sin= 8.74228e-08 (0x33bbbd2d) ref=   -0.791163 err= 7.91e-01 | cos=          -1 (0xbf800000) ref=   -0.611605 err= 3.88e-01 | OK
+  -1e30    | sin= 8.74228e-08 (0x33bbbd2d) ref=    0.791163 err= 7.91e-01 | cos=          -1 (0xbf800000) ref=   -0.611605 err= 3.88e-01 | OK
+  +FLT_MAX | sin= 8.74228e-08 (0x33bbbd2d) ref=   -0.521877 err= 5.22e-01 | cos=          -1 (0xbf800000) ref=    0.853021 err= 1.85e+00 | OK
+  -FLT_MAX | sin= 8.74228e-08 (0x33bbbd2d) ref=    0.521877 err= 5.22e-01 | cos=          -1 (0xbf800000) ref=    0.853021 err= 1.85e+00 | OK
+  subnorm  | sin=           0 (0x00000000) ref= 9.99995e-41 err= 1.00e-40 | cos=           1 (0x3f800000) ref=           1 err= 0.00e+00 | OK
+  +inf     | sin=         nan (0x7fc00000) ref=         nan err=      nan | cos=         nan (0x7fc00000) ref=         nan err=      nan | OK
+  -inf     | sin=         nan (0x7fc00000) ref=         nan err=      nan | cos=         nan (0x7fc00000) ref=         nan err=      nan | OK
+  NaN      | sin=         nan (0x7fc00000) ref=         nan err=      nan | cos=         nan (0x7fc00000) ref=         nan err=      nan | OK
+  [S2 SUMMARY] IR3_TRIG_WA=1 checked=23 fails=0 -> PASS
+  [S2 COMPARE] WA=0 vs WA=1 across 9 inputs |x|<=1e3: max_abs_diff=2.80e-05 (<=1e-4); 3 NaN/inf match; 11 huge inputs finite/bounded (WA=0 exact <=1e-4 up to 1e10)
+=> [PASS] Silicon s2
+
+=== [G1 #14] Silicon s3 ===
+=== [S3] Patch 39: exhaustive 7x7 corners + 1,048,576 random pairs (umul/imul/idiv, NO_MULHI=0) ===
+  S3 result (1048625 pairs): umul_err=0 imul_err=0 udiv_err=0 idiv_err=0 -> PASS
+=> [PASS] Silicon s3
+
+=== [G1 #15] Silicon s4 (FragCoord.z assertion + TU_DEBUG=gmem vs gmem,nolrz) ===
+=== [S4] Patch 43: gl_FragCoord.z on z==w skybox + LEQUAL far-plane (TU_DEBUG=gmem) ===
+  S4 left (occluder z=0.5): FragCoord.z=0.500000 (exp 0.500000) [OK]
+  S4 right (skybox z==w):   FragCoord.z=1.000001 (exp 1.000000 +-2e-5; 2.0=UNCLAMPED old rewrite, -1.0=DROPPED) [OK]
+  S4_FB_HASH=0x003591eb23622325
+  [S4 SUMMARY] PASS
+=== [S4] Patch 43: gl_FragCoord.z on z==w skybox + LEQUAL far-plane (TU_DEBUG=gmem,nolrz) ===
+  S4 left (occluder z=0.5): FragCoord.z=0.500000 (exp 0.500000) [OK]
+  S4 right (skybox z==w):   FragCoord.z=1.000001 (exp 1.000000 +-2e-5; 2.0=UNCLAMPED old rewrite, -1.0=DROPPED) [OK]
+  S4_FB_HASH=0x003591eb23622325
+  [S4 SUMMARY] PASS
+  S4 LRZ-on hash=0x003591eb23622325 | nolrz hash=0x003591eb23622325
+=> [PASS] Silicon s4
+
+=== [G1 #16] C3-Eden driconf (V4-1 yuzu Emulator + Eden + negative) ===
+=== [C3-driconf / V4-1] Generic vs Eden vs 'yuzu Emulator' vs my_Eden_app MSAA sample-rate + interpolation ===
+  Generic      : inv=16384 off_center=16384 (exp 16384 / 16384)
+  Eden         : inv=16384 off_center=0 (exp 16384 / 0 [pixel-center preserved])
+  yuzu Emulator: inv=16384 off_center=0 (exp 16384 / 0 [real Eden/yuzu engine string V4-1])
+  my_Eden_app  : inv=16384 off_center=16384 (exp 16384 / 16384 [anchored regex]) -> PASS
+=> [PASS] C3-Eden driconf (V4-1 yuzu Emulator + Eden + negative)
+
+=== [G1 #17] C12 Simultaneous-Use (per-submit + 8 in-flight, TU_DEBUG=gmem — n11) ===
+=== [C12] SIMULTANEOUS_USE_BIT command buffer resubmission + vis-stream suballoc recycle ===
+  [C12] 30 cycles x (8 per-submit readbacks=240 + 8 simultaneous in-flight): checked_px=17694720 bad_px=0 -> PASS
+=> [PASS] C12 Simultaneous-Use (per-submit + 8 in-flight, TU_DEBUG=gmem — n11)
+
+=== [G1 #18] C19 Cache Wipe Recovery + Readback Hit ===
+=== [C19] Mid-run cache directory deletion ENOENT recovery ===
+  [C19] recreated=YES parts_nonempty=1 db_bytes=3046 idx_bytes=188 -> PASS
+  [C19 readback] cached_shader_compiles=0 (expect 0 = disk cache HIT) | uncached_control_compiles=3 (expect >= 2)
+=> [PASS] C19 Cache Wipe Recovery
+
+=== [G1 #19] C19 / m4 Live Cross-Process Hit After Wipe (gen_page remap) ===
+=== [C19 / m4] Live cross-process cache hit after wipe (gen_page remap without restart) ===
+  [C19 / m4] gen_exists=YES pre_compiles=6 post_peer_delta_compiles=0 (expect 0 = live cross-process HIT) -> PASS
+=> [PASS] C19 / m4 Live Cross-Process Hit After Wipe (gen_page remap)
+
+=== [G1 #20] V4-2 Cache Wipe Stress (4 writers + 2500 rapid wipes) ===
+=== [V4-2] Multi-threaded cache writer (4 threads) + 2500 concurrent wipes ===
+  [V4-2] wipes=2500 compiled=1985 errs=0 dt=1030.3ms recovered_parts=2 db_bytes=51573 -> PASS
+=> [PASS] V4-2 Cache Wipe Stress (4 writers + 2500 rapid wipes)
+
+=== [G1 #21] n3 Corrupt/Unreadable Cache Partition Bounded-Retry (m3/C18) ===
+=== [n3 / m3 / C18 / p10] Unreadable (chmod 000) & corrupted cache partition bounded-retry test (uid=2000) ===
+  [p10] open(part0/mesa_cache.db) -> fd=-1 errno=13 (exp EACCES=13) blocked=YES
+  [n3 fresh-process readback] r_hit=0 delta_compiles=0 (exp 0=disk HIT)
+  [n3 / m3 / C18 / p10] uid=2000 part0_eacces=YES errs=0 dt=274.4ms (bounded<5000ms) fresh_proc_readback_rc=0 -> PASS
+=> [PASS] n3 Corrupt/Unreadable Cache Partition Bounded-Retry (m3/C18)
+
+=== [INFO PROBE #1] S6 Power/L3 Probe (unasserted hardware probe; NOT counted as PASS) ===
+=== [S6] Patch 33: KGSL power constraint & L3 frequency probe ===
+  Baseline idle: gpuclk=1150 MHz  pwrlevel=1150
+  generic(MED)  : active=1150 MHz | idle_600ms_open=1150 MHz | after_close=1150 MHz
+  generic(HIGH) : active=1150 MHz | idle_600ms_open=1150 MHz | after_close=1150 MHz
+  generic(LOW)  : active=1075 MHz | idle_600ms_open=1075 MHz | after_close=1075 MHz
+  nxnative(MED) : active=1075 MHz | idle_600ms_open=1075 MHz | after_close=1075 MHz
+=> [INFO] S6 Power/L3 Probe
+
+=== [G1 #22] S7 Pixel-Exact TU_DEBUG=gmem vs TU_DEBUG=gmem,nolrz ===
+  S7 gmem=  S7_HASH_A=0xf25e4e6e13528755 S7_HASH_B=0x7e54ddb54337ac55 | gmem,nolrz=  S7_HASH_A=0xf25e4e6e13528755 S7_HASH_B=0x7e54ddb54337ac55
+=> [PASS] S7
+
+=== [G1 #23] S8 Pixel-Exact TU_DEBUG=gmem vs TU_DEBUG=gmem,nolrz ===
+  S8 gmem=  S8_64SEQ_COMBINED_HASH=0x032b6037f5e01ded | gmem,nolrz=  S8_64SEQ_COMBINED_HASH=0x032b6037f5e01ded
+=> [PASS] S8
+
+=== [G1 #24] S9 Static/Dynamic Viewport ===
+=== [S9] Patch 50: Bind A(static vp 32) -> setVp(64) -> Bind A -> Bind B(dyn vp) -> draw ===
+  [S9] px(16,16).g=255 px(48,48).g=255 (expect 255/255: vp64 survived) -> PASS
+=> [PASS] S9 Static/Dynamic Viewport
+
+=== [G1 #25] s12 510-vec4 VS + rasterizerDiscard + constlen check (n13/m9) ===
+=== [S12] Patch 49: 510-vec4 UBO VS + rasterizerDiscard + no FS (empty_fs) ===
+  [S12] 510-vec4 VS + rasterizerDiscard + no FS compiled & executed cleanly (check constlen in disasm log)
+  [s12] parsed constlen: VS=508 BVERT=508 FS=4 (Native code for unnamed FRAG shader noop_fs with blake3 fd7510c7357d710b9ca2e40585d281f2496d312646534fe3e52228f703c4e5fd:) sum=512 (HW limit 512)
+=> [PASS] s12
+
+=== [G1 #26] s12_fdm 510-vec4 VS + rasterizerDiscard + constlen check (n13/m9) ===
+=== [S12-FDM] Patch 49: 510-vec4 UBO VS + rasterizerDiscard + no FS (empty_fs_fdm) ===
+  [S12-FDM] 510-vec4 VS + rasterizerDiscard + no FS compiled & executed cleanly (check constlen in disasm log)
+  [s12_fdm] parsed constlen: VS=508 BVERT=508 FS=4 (Native code for unnamed FRAG shader noop_fs with blake3 fd7510c7357d710b9ca2e40585d281f2496d312646534fe3e52228f703c4e5fd:) sum=512 (HW limit 512)
+=> [PASS] s12_fdm
+
+=== [G1 #27] S13 Single Queue + 2-Queue Android Framework (m10) ===
+=== [S13 / m10] Queue count probe + android framework 2-queue submission ===
+  [S13] generic queueCount=1 | android_framework queueCount=2
+  [S13 / m10 / n12] 2-queue cross-queue semaphore handoff (32 varied patterns): mismatches=0 -> PASS
+=> [PASS] S13 Single Queue + 2-Queue Android Framework (m10)
+
+=== [INFO PROBE #2] S10 AIMapper5 Raw Metadata Probe (unasserted hardware probe; NOT counted as PASS) ===
+Loaded AIMapper v5 from mapper.qti.so
+
+--- NV21(CPU_WRITE) (fmt=0x23 usage=0x130 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x23 numFds=2 numInts=38
+  FOURCC: 0x00000000 ('ZERO')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (2):
+    plane[0] comps(1): [t=1 off=0 sz=8]
+      offB=0 incBits=8 strideB=256 w=256 h=256 totB=65536 sub=1x1
+    plane[1] comps(2): [t=4 off=0 sz=8] [t=2 off=8 sz=8]
+      offB=65536 incBits=16 strideB=256 w=128 h=128 totB=32768 sub=2x2
+
+--- NV12(VID_ENC+CPU) (fmt=0x23 usage=0x10130 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x23 numFds=2 numInts=38
+  FOURCC: 0x3231564e ('NV12')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (2):
+    plane[0] comps(1): [t=1 off=0 sz=8]
+      offB=0 incBits=8 strideB=256 w=256 h=256 totB=65536 sub=1x1
+    plane[1] comps(2): [t=2 off=0 sz=8] [t=4 off=8 sz=8]
+      offB=65536 incBits=16 strideB=256 w=128 h=128 totB=32768 sub=2x2
+
+--- NV12(VID_ENC_LIN) (fmt=0x23 usage=0x10100 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x23 numFds=2 numInts=38
+  FOURCC: 0x3231564e ('NV12')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (2):
+    plane[0] comps(1): [t=1 off=0 sz=8]
+      offB=0 incBits=8 strideB=256 w=256 h=256 totB=65536 sub=1x1
+    plane[1] comps(2): [t=2 off=0 sz=8] [t=4 off=8 sz=8]
+      offB=65536 incBits=16 strideB=256 w=128 h=128 totB=32768 sub=2x2
+
+--- NV12(VID_ENC_UBWC) (fmt=0x23 usage=0x10010100 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x23 numFds=2 numInts=38
+  FOURCC: 0x3231564e ('NV12')
+  MODIFIER: 0x0500000000000001
+  COMPRESSION: 'QTI' val=10
+  PLANES (4):
+    plane[0] comps(1): [t=1 off=0 sz=8]
+      offB=4096 incBits=8 strideB=256 w=256 h=256 totB=65536 sub=1x1
+    plane[1] comps(2): [t=2 off=0 sz=8] [t=4 off=8 sz=8]
+      offB=73728 incBits=16 strideB=256 w=128 h=128 totB=32768 sub=2x2
+    plane[2] comps(2): [t=1 off=0 sz=0] [t=-2147483648 off=0 sz=0]
+      offB=0 incBits=0 strideB=64 w=256 h=256 totB=4096 sub=0x0
+    plane[3] comps(3): [t=2 off=0 sz=0] [t=4 off=0 sz=0] [t=-2147483648 off=0 sz=0]
+      offB=69632 incBits=0 strideB=64 w=256 h=256 totB=4096 sub=0x0
+
+--- P010(10bit+CPU) (fmt=0x36 usage=0x130 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x36 numFds=2 numInts=38
+  FOURCC: 0x3231564e ('NV12')
+  MODIFIER: 0x0500000000000002
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (2):
+    plane[0] comps(1): [t=1 off=6 sz=10]
+      offB=0 incBits=16 strideB=512 w=256 h=256 totB=131072 sub=1x1
+    plane[1] comps(2): [t=2 off=6 sz=10] [t=4 off=22 sz=10]
+      offB=131072 incBits=32 strideB=512 w=128 h=128 totB=65536 sub=2x2
+
+--- P010(10bit+GPU_ONLY) (fmt=0x36 usage=0x10100 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x36 numFds=2 numInts=38
+  FOURCC: 0x3231564e ('NV12')
+  MODIFIER: 0x0500000000000002
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (2):
+    plane[0] comps(1): [t=1 off=6 sz=10]
+      offB=0 incBits=16 strideB=512 w=256 h=256 totB=131072 sub=1x1
+    plane[1] comps(2): [t=2 off=6 sz=10] [t=4 off=22 sz=10]
+      offB=131072 incBits=32 strideB=512 w=128 h=128 totB=65536 sub=2x2
+
+--- S10 RGBA8 FB+TEX+COMP (fmt=0x1 usage=0xb00 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x1 numFds=2 numInts=38
+  FOURCC: 0x34324241 ('AB24')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (1):
+    plane[0] comps(4): [t=1024 off=0 sz=8] [t=2048 off=8 sz=8] [t=4096 off=16 sz=8] [t=1073741824 off=24 sz=8]
+      offB=0 incBits=32 strideB=1024 w=256 h=256 totB=262144 sub=1x1
+
+--- S10 RGBA8 FB+TEX+COMP+QTI_UBWC (fmt=0x1 usage=0x10000b00 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x1 numFds=2 numInts=38
+  FOURCC: 0x00000000 ('ZERO')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'QTI' val=10
+  PLANES (2):
+    plane[0] comps(4): [t=1024 off=0 sz=8] [t=2048 off=8 sz=8] [t=4096 off=16 sz=8] [t=1073741824 off=24 sz=8]
+      offB=4096 incBits=32 strideB=1024 w=256 h=256 totB=262144 sub=1x1
+    plane[1] comps(5): [t=1024 off=0 sz=0] [t=2048 off=0 sz=0] [t=4096 off=0 sz=0] [t=1073741824 off=0 sz=0] [t=-2147483648 off=0 sz=0]
+      offB=0 incBits=0 strideB=64 w=256 h=256 totB=4096 sub=0x0
+
+--- S10 RGBA8 FRONT_BUFFER (fmt=0x1 usage=0x100000b00 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x1 numFds=2 numInts=38
+  FOURCC: 0x34324241 ('AB24')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (1):
+    plane[0] comps(4): [t=1024 off=0 sz=8] [t=2048 off=8 sz=8] [t=4096 off=16 sz=8] [t=1073741824 off=24 sz=8]
+      offB=0 incBits=32 strideB=1024 w=256 h=256 totB=262144 sub=1x1
+
+--- S10 RGBA8 FRONT_BUFFER+QTI_UBWC (fmt=0x1 usage=0x110000b00 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x1 numFds=2 numInts=38
+  FOURCC: 0x00000000 ('ZERO')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'QTI' val=10
+  PLANES (2):
+    plane[0] comps(4): [t=1024 off=0 sz=8] [t=2048 off=8 sz=8] [t=4096 off=16 sz=8] [t=1073741824 off=24 sz=8]
+      offB=4096 incBits=32 strideB=1024 w=256 h=256 totB=262144 sub=1x1
+    plane[1] comps(5): [t=1024 off=0 sz=0] [t=2048 off=0 sz=0] [t=4096 off=0 sz=0] [t=1073741824 off=0 sz=0] [t=-2147483648 off=0 sz=0]
+      offB=0 incBits=0 strideB=64 w=256 h=256 totB=4096 sub=0x0
+
+--- S10 RGBA8 PROTECTED (fmt=0x1 usage=0x4b00 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x1 numFds=2 numInts=38
+  FOURCC: 0x34324241 ('AB24')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (1):
+    plane[0] comps(4): [t=1024 off=0 sz=8] [t=2048 off=8 sz=8] [t=4096 off=16 sz=8] [t=1073741824 off=24 sz=8]
+      offB=0 incBits=32 strideB=1024 w=256 h=256 totB=262144 sub=1x1
+
+--- S10 RGBA8 FB+TEX+DATA(STORAGE) (fmt=0x1 usage=0x1000300 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x1 numFds=2 numInts=38
+  FOURCC: 0x34324241 ('AB24')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (1):
+    plane[0] comps(4): [t=1024 off=0 sz=8] [t=2048 off=8 sz=8] [t=4096 off=16 sz=8] [t=1073741824 off=24 sz=8]
+      offB=0 incBits=32 strideB=1024 w=256 h=256 totB=262144 sub=1x1
+
+--- S10 RGBA8 FB+TEX+CPU_READ (fmt=0x1 usage=0x303 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x1 numFds=2 numInts=38
+  FOURCC: 0x34324241 ('AB24')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (1):
+    plane[0] comps(4): [t=1024 off=0 sz=8] [t=2048 off=8 sz=8] [t=4096 off=16 sz=8] [t=1073741824 off=24 sz=8]
+      offB=0 incBits=32 strideB=1024 w=256 h=256 totB=262144 sub=1x1
+
+--- S10 R10G10B10A2 FB+TEX+COMP+UBWC (fmt=0x2b usage=0x10000b00 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x2b numFds=2 numInts=38
+  FOURCC: 0x30334241 ('AB30')
+  MODIFIER: 0x0500000000000001
+  COMPRESSION: 'QTI' val=10
+  PLANES (2):
+    plane[0] comps(4): [t=1024 off=0 sz=10] [t=2048 off=10 sz=10] [t=4096 off=20 sz=10] [t=1073741824 off=30 sz=2]
+      offB=4096 incBits=32 strideB=1024 w=256 h=256 totB=262144 sub=1x1
+    plane[1] comps(5): [t=1024 off=0 sz=0] [t=2048 off=0 sz=0] [t=4096 off=0 sz=0] [t=1073741824 off=0 sz=0] [t=-2147483648 off=0 sz=0]
+      offB=0 incBits=0 strideB=64 w=256 h=256 totB=4096 sub=0x0
+
+--- S10 FP16 FB+TEX+COMP+UBWC (fmt=0x16 usage=0x10000b00 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x16 numFds=2 numInts=38
+  FOURCC: 0x00000000 ('ZERO')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'QTI' val=10
+  PLANES (2):
+    plane[0] comps(4): [t=1024 off=0 sz=16] [t=2048 off=16 sz=16] [t=4096 off=32 sz=16] [t=1073741824 off=48 sz=16]
+      offB=4096 incBits=64 strideB=2048 w=256 h=256 totB=524288 sub=1x1
+    plane[1] comps(5): [t=1024 off=0 sz=0] [t=2048 off=0 sz=0] [t=4096 off=0 sz=0] [t=1073741824 off=0 sz=0] [t=-2147483648 off=0 sz=0]
+      offB=0 incBits=0 strideB=64 w=256 h=256 totB=4096 sub=0x0
+
+--- S10 RGB565 FB+TEX+COMP+UBWC (fmt=0x4 usage=0x10000b00 256x256) -> alloc=0 ---
+  desc: 256x256 stride=256 fmt=0x4 numFds=2 numInts=38
+  FOURCC: 0x00000000 ('ZERO')
+  MODIFIER: 0x0000000000000000
+  COMPRESSION: 'android.hardware.graphics.common.Compression' val=0
+  PLANES (1):
+    plane[0] comps(3): [t=1024 off=11 sz=5] [t=2048 off=5 sz=6] [t=4096 off=0 sz=5]
+      offB=0 incBits=16 strideB=512 w=256 h=256 totB=131072 sub=1x1
+=> [INFO] S10 AIMapper5 Raw Metadata Probe
+
+=== [G1 #28] Dualscreen WSI + YCbCr(16-bit P010 + filled NV12-UBWC) + S10 Driver AHBs (3A..3E) ===
+
+=== [3A] AHardwareBuffer YCbCr (NV21 / NV12 / P010) Render + OEM Compare ===
+  Case NV21(CPU_WRITE)   : tu_render=OK(vkFmt=0 extFmt=0x7b9d2b63) oem_render=OK(vkFmt=0 extFmt=0x287)
+    NV21(CPU_WRITE)    TL(Red)   Turnip=RGB(254,  0,  0) OEM=RGB(254,  0,  0)
+    NV21(CPU_WRITE)    TR(Green) Turnip=RGB(  0,255,  1) OEM=RGB(  0,255,  1)
+    NV21(CPU_WRITE)    BL(Blue)  Turnip=RGB(  0,  0,255) OEM=RGB(  0,  0,255)
+    NV21(CPU_WRITE)    BR(White) Turnip=RGB(255,255,255) OEM=RGB(255,255,255)
+    NV21(CPU_WRITE)    Turnip vs OEM max_channel_diff=0 (BIT-EXACT)
+  Case NV12(VID_ENC+CPU) : tu_render=OK(vkFmt=0 extFmt=0x3b9d2b63) oem_render=OK(vkFmt=0 extFmt=0x1fa)
+    NV12(VID_ENC+CPU)  TL(Red)   Turnip=RGB(254,  0,  0) OEM=RGB(254,  0,  0)
+    NV12(VID_ENC+CPU)  TR(Green) Turnip=RGB(  0,255,  1) OEM=RGB(  0,255,  1)
+    NV12(VID_ENC+CPU)  BL(Blue)  Turnip=RGB(  0,  0,255) OEM=RGB(  0,  0,255)
+    NV12(VID_ENC+CPU)  BR(White) Turnip=RGB(255,255,255) OEM=RGB(255,255,255)
+    NV12(VID_ENC+CPU)  Turnip vs OEM max_channel_diff=0 (BIT-EXACT)
+  Case NV12(VID_ENC_LIN) : tu_render=OK(vkFmt=0 extFmt=0x3b9d2b63) oem_render=OK(vkFmt=0 extFmt=0x1fa)
+    NV12(VID_ENC_LIN)  TL(Red)   Turnip=RGB(254,  0,  0) OEM=RGB(254,  0,  0)
+    NV12(VID_ENC_LIN)  TR(Green) Turnip=RGB(  0,255,  1) OEM=RGB(  0,255,  1)
+    NV12(VID_ENC_LIN)  BL(Blue)  Turnip=RGB(  0,  0,255) OEM=RGB(  0,  0,255)
+    NV12(VID_ENC_LIN)  BR(White) Turnip=RGB(255,255,255) OEM=RGB(255,255,255)
+    NV12(VID_ENC_LIN)  Turnip vs OEM max_channel_diff=0 (BIT-EXACT)
+  Case NV12(VID_ENC_UBWC): tu_render=OK(vkFmt=0 extFmt=0x3b9d2b63) oem_render=OK(vkFmt=0 extFmt=0x1fa)
+    NV12(VID_ENC_UBWC) TL(Red)   Turnip=RGB(254,  0,  0) OEM=RGB(254,  0,  0)
+    NV12(VID_ENC_UBWC) TR(Green) Turnip=RGB(  0,255,  1) OEM=RGB(  0,255,  1)
+    NV12(VID_ENC_UBWC) BL(Blue)  Turnip=RGB(  0,  0,255) OEM=RGB(  0,  0,255)
+    NV12(VID_ENC_UBWC) BR(White) Turnip=RGB(255,255,255) OEM=RGB(255,255,255)
+    NV12(VID_ENC_UBWC) Turnip vs OEM max_channel_diff=0 (BIT-EXACT)
+  Case P010(10bit+CPU)   : tu_render=OK(vkFmt=0 extFmt=0x3b9d2b6d) oem_render=OK(vkFmt=0 extFmt=0x68)
+    P010(10bit+CPU)    TL(Red)   Turnip16=(65535,    0,   30) OEM16=(65535,    0,   30)
+    P010(10bit+CPU)    TR(Green) Turnip16=(  503,65535,  518) OEM16=(  503,65535,  518)
+    P010(10bit+CPU)    BL(Blue)  Turnip16=(  555,    0,65535) OEM16=(  555,    0,65535)
+    P010(10bit+CPU)    BR(White) Turnip16=(65535,65503,65535) OEM16=(65535,65503,65535)
+    P010(10bit+CPU)    Turnip vs OEM 16-bit max_channel_diff=0 (BIT-EXACT-16)
+  Case P010(10bit+GPU_ONLY): tu_render=OK(vkFmt=0 extFmt=0x3b9d2b6d) oem_render=OK(vkFmt=0 extFmt=0x68)
+    P010(10bit+GPU_ONLY) TL(Red)   Turnip16=(65535,    0,   30) OEM16=(65535,    0,   30)
+    P010(10bit+GPU_ONLY) TR(Green) Turnip16=(  503,65535,  518) OEM16=(  503,65535,  518)
+    P010(10bit+GPU_ONLY) BL(Blue)  Turnip16=(  555,    0,65535) OEM16=(  555,    0,65535)
+    P010(10bit+GPU_ONLY) BR(White) Turnip16=(65535,65503,65535) OEM16=(65535,65503,65535)
+    P010(10bit+GPU_ONLY) Turnip vs OEM 16-bit max_channel_diff=0 (BIT-EXACT-16)
+  Case P010(10bit+VID_DEC): tu_render=OK(vkFmt=0 extFmt=0x3b9d2b6d) oem_render=OK(vkFmt=0 extFmt=0x68)
+    P010(10bit+VID_DEC) TL(Red)   Turnip16=(65535,    0,   30) OEM16=(65535,    0,   30)
+    P010(10bit+VID_DEC) TR(Green) Turnip16=(  503,65535,  518) OEM16=(  503,65535,  518)
+    P010(10bit+VID_DEC) BL(Blue)  Turnip16=(  555,    0,65535) OEM16=(  555,    0,65535)
+    P010(10bit+VID_DEC) BR(White) Turnip16=(65535,65503,65535) OEM16=(65535,65503,65535)
+    P010(10bit+VID_DEC) Turnip vs OEM 16-bit max_channel_diff=0 (BIT-EXACT-16)
+  RESULT [3A YCbCr AHB]: PASS
+
+=== [3B] UBWC Swapchain AHB (0x10000b00) MUTABLE + SRGB View (Turnip -> OEM) ===
+  OEM readback of Turnip SRGB-UBWC AHB: px[0]=(188,137,99,255) expected=(188,137,99,255) bad=0/65536
+  RESULT [3B SRGB UBWC Swapchain]: PASS
+
+=== [3C] Dual-Device Concurrent Multi-Context + 40x Lifecycle FD-Leak Audit ===
+  Dual-Device concurrent 40f: Dev0(1280x720)=PASS (8.5 ms) Dev1(640x480)=PASS (7.7 ms)
+  40x Device+BO+SyncFD lifecycle: fds 7 -> 7 (delta=0), RSS 93328 -> 93328 KiB (delta=+0 KiB)
+  RESULT [3C Dual-Device + FD-Leak]: PASS
+
+=== [3D] Full LSFG Pipeline: Timeline Wait-Before-Signal + SYNC_FD + PushDescTemplate + Multi-Wait ===
+  LSFG 45f (wait_count=1,2,3 + SYNC_FD + PushDesc + PushTemplate + CopyImage):
+    bad_frames=0/45  syncfd_err=0  tl_wait_err=0
+    Timeline submit-to-wake (includes GPU exec): avg=217.2 us  max=371.2 us  >40ms_spikes=0
+  RESULT [3D LSFG Multi-Thread Sync]: PASS
+
+=== [3E / S10] Driver-level AHB Import + Clear + OEM Readback (u_gralloc_aimapper.c) ===
+  [S10 RGBA8_UBWC    ] Turnip->OEM px=(64,128,191,255) exp~(64,128,191,255) -> PASS
+  [S10 RGBA8_FRONT   ] Turnip->OEM px=(64,128,191,255) exp~(64,128,191,255) -> PASS
+  [S10 RGBA8_FRONT_UB] Turnip->OEM px=(64,128,191,255) exp~(64,128,191,255) -> PASS
+  [S10 RGBA8_STORAGE ] Turnip->OEM px=(64,128,191,255) exp~(64,128,191,255) -> PASS
+  [S10 RGB565_UBWC   ] Turnip->OEM rgb565=0x4417 (8,32,23) exp~(8,32,23) -> PASS
+  RESULT [3E S10 Driver AHBs]: PASS
+
+=== STEP 3 SUMMARY: 3A=PASS 3B=PASS 3C=PASS 3D=PASS 3E=PASS ===
+=> [PASS] Dualscreen WSI + YCbCr(16-bit P010 + filled NV12-UBWC) + S10 Driver AHBs (3A..3E)
+
+=== [G1 #29] n6 / p11 AIMapper5 PLANE_LAYOUTS Bounds Rejection (7 fault modes) ===
+  [n6 aimapper_bounds mode=none                      ] vk_rc=0 rejected=NO (exp NO) -> PASS
+  [n6 aimapper_bounds mode=neg_offset                ] vk_rc=-1000072003 rejected=YES (exp YES) -> PASS
+  [n6 aimapper_bounds mode=huge_offset               ] vk_rc=-1000072003 rejected=YES (exp YES) -> PASS
+  [n6 aimapper_bounds mode=neg_stride                ] vk_rc=-1000072003 rejected=YES (exp YES) -> PASS
+  [n6 aimapper_bounds mode=neg_total                 ] vk_rc=-1000072003 rejected=YES (exp YES) -> PASS
+  [n6 aimapper_bounds mode=offset_plus_total_overflow] vk_rc=-1000072003 rejected=YES (exp YES) -> PASS
+  [n6 aimapper_bounds mode=sum_overflow_small_total  ] vk_rc=-1000072003 rejected=YES (exp YES) -> PASS
+=> [PASS] n6 AIMapper5 PLANE_LAYOUTS Bounds Rejection
+
+=== [G1 #30] WSI + LSFG Audit ===
+[g1] QF0 globalPriorityCount=3: 128 256 512
+[Qualcomm_OEM] QF0 globalPriorityCount=3: 128 256 512
+=== T8: VK_KHR_global_priority Contract [g1] ===
+  [PASS] priorityCount=3 (LOW=128, MEDIUM=256, HIGH=512; REALTIME absent)
+  [PASS] CreateDevice(prio=LOW): rc=0 (expect VK_SUCCESS)
+  [PASS] CreateDevice(prio=MEDIUM): rc=0 (expect VK_SUCCESS)
+  [PASS] CreateDevice(prio=HIGH): rc=0 (expect VK_SUCCESS)
+  [PASS] CreateDevice(prio=REALTIME): rc=-3 (expect error)
+=== T1: Reported AHB Usage -> Actual Mapper Compression + OEM Interop [g1] ===
+  [PASS] COLOR_SWAPCHAIN: tuUsage=0x10000300 oemUsage=0x10000300 (oem_rc=0) -> mapper comp=10 mod=0x0 (ubwc=1 exp=1)
+  [PASS] COLOR_STORAGE_SWAPCHAIN: tuUsage=0x1000300 oemUsage=0x300 (oem_rc=0) -> mapper comp=0 mod=0x0 (ubwc=0 exp=0)
+    [PASS] OEM readback: mid=(128,128,128) exp=(128,128,128) bad=0/65536
+  [PASS] COLOR_STORAGE_MUTABLE: tuUsage=0x1000300 oemUsage=0x300 (oem_rc=0) -> mapper comp=0 mod=0x0 (ubwc=0 exp=0)
+    [PASS] OEM readback: mid=(128,128,128) exp=(128,128,128) bad=0/65536
+=== TOTAL WSI/PRIORITY AUDIT FAILURES [g1]: 0 ===
+=> [PASS] WSI + LSFG Audit
+
+=== [G1 #31] Autotune A5 Workload Gen Reset (5 repeats) ===
+[A5 rep=0] f0..f7 (ms): 0.266 0.160 0.067 0.142 0.058 0.145 0.055 0.150 | f0=0.266 med(f1..f5)=0.142 ms
+[A5 rep=1] f0..f7 (ms): 0.093 0.266 0.056 0.050 0.155 0.050 0.046 0.126 | f0=0.093 med(f1..f5)=0.056 ms
+[A5 rep=2] f0..f7 (ms): 0.100 0.044 0.129 0.056 0.052 0.051 0.072 0.054 | f0=0.100 med(f1..f5)=0.052 ms
+[A5 rep=3] f0..f7 (ms): 0.230 0.065 0.054 0.126 0.074 0.053 0.115 0.066 | f0=0.230 med(f1..f5)=0.065 ms
+[A5 rep=4] f0..f7 (ms): 0.096 0.042 0.042 0.097 0.108 0.071 0.049 0.113 | f0=0.096 med(f1..f5)=0.071 ms
+[A5 SUMMARY] repeats=5 median_f0=0.100 ms (< 0.350 ms) median_of_med(f1..f5)=0.065 ms (< 0.250 ms) -> PASS
+=> [PASS] Autotune A5 Workload Gen Reset (5 repeats)
+
+=== [G1 #32] Patch33 GMEM Preemption RB_CLEAR_TARGET (TU_DEBUG=gmem) ===
+PREEMPT_RB_CLEAR (no_preempt=0 TU_DEBUG=gmem): bad_frames=0/24 rb1_submits=417 preempt=0x9D6D1->0x9DA01 (dPreempt=816) -> PASS
+=> [PASS] Patch33 GMEM Preemption RB_CLEAR_TARGET (TU_DEBUG=gmem)
+
+=== [G1 #33] V3-4 4-MRT + D24S8 GMEM Preemption Integrity (TU_DEBUG=gmem) ===
+PREEMPT_MRT4 (no_preempt=0 TU_DEBUG=gmem): bad_frames=0/20 rt_bad=[0,0,0,0] rb1_submits=2106 preempt=0x9DA03->0x9DE25 (dPreempt=1058) ref=[ce2f25339a0d3425,af21122dc0396a8f,b8b60ea95ae88b7a,77fe1babd8d70b25] -> PASS
+=> [PASS] V3-4 4-MRT + D24S8 GMEM Preemption Integrity (TU_DEBUG=gmem)
+
+=== [G1 #34] A7xx RB2 0x88f0 Cross-Context GMEM Clear/Store Integrity (TU_DEBUG=gmem,nolrz) ===
+RB2_0x88F0_GMEM_CLEAR: submits=1920 phase1_bad=0 phase2_bad=0 -> PASS
+=> [PASS] A7xx RB2 0x88f0 Cross-Context GMEM Clear/Store Integrity (TU_DEBUG=gmem,nolrz)
+[DEVICE POST] mWakefulness=Dozing | gpuclk=1150000000 min_pwr=1 max_pwr=0 | temp=35666mC | preempt=0x9DE26 | busy=38 %
+
+================================================================
+GATE G1 SUMMARY: ASSERTED=34 EXPECTED=34 PASSED=34 FAILED=0 | INFO_PROBES=2
+================================================================
+=== Device cleanup (Rule 9 / G9) ===
+[MESA_PROPS POST] all debug.mesa.* empty (verified via getprop)
+[GPUFAULTS POST] 0 0 0 0 0 0 0 0
+End     : 2026-12-19T00:00:07+01:00
+
+>>> Running emu_vk_bench + peanuts_vk_bench on STRICT build <<<
+<TMP>\v35_parity.yIDPY6\strict.so: 1 file pushed, 0 skipped. 74.2 MB/s (10683144 bytes in 0.137s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\bench\emu_vk_bench: 1 file pushed, 0 skipped. 178.4 MB/s (233408 bytes in 0.001s)
+<DRIVERS_ROOT>\handover\astra148\s12test\boundary-tests\bin\bench\peanuts_vk_bench: 1 file pushed, 0 skipped. 125.0 MB/s (120240 bytes in 0.001s)
+  [STRICT] gpufaults before benches: 0 0 0 0 0 0 0 0
+  --- [STRICT] emu_vk_bench ---
+EMU SW1_SHADER_COLD_MS           = 96.346 ms (22 Switch pipelines)
+EMU SW2_DRAW_STORM_CPU_MS       = 3.959 ms/frame (3000 draws, 6 submits, dyn-state)
+EMU SW2_DRAW_STORM_TOTAL_MS     = 10.487 ms/frame (95.4 FPS)
+EMU SW3_DOCKED_1080P_FRAME_MS   = 9.459 ms/frame (105.7 FPS, avgRGB=(80,70,69) cov=99% px=0xff547680 sum=0xcab3af97)
+EMU SW4_ASTC_TEX_STREAM_MS      = 7.614 ms/op (48 MiB GPU + 8 MiB stg, cksum=0x2d2af928)
+EMU N3DS1_TEV_COLD_MS            = 79.896 ms (19 3DS PICA200 pipelines)
+EMU N3DS2_DUAL_4X_FRAME_MS      = 35.095 ms/frame (28.5 FPS, top=(61,61,81)@99% bot=(82,85,80)@100% topPx=0xff6f6c68)
+EMU N3DS3_PICA_BATCH_CPU_MS     = 3.234 ms/frame (2000 batches, 8 submits)
+EMU N3DS3_PICA_BATCH_TOTAL_MS   = 8.006 ms/frame (124.9 FPS)
+EMU N3DS4_HD_TEX_PACK_MS        = 10.182 ms/op (64 MiB HD Morton + 8 MiB stg, cksum=0xd3c6a6f0)
+  [STRICT] emu_vk_bench rc=0 gpufaults=0 0 0 0 0 0 0 0
+  --- [STRICT] peanuts_vk_bench ---
+PEANUTS_READINESS: 11/11 PASS (api=1.4.370 dynRend=1 timeline=1 map2=1 placed=1 pushDesc=1 vtxDyn=1 gpl=1 exts=169)
+PN PN1_MK8D_1080P_FRAME_MS      = 71.558 ms/frame (14.0 FPS | encCPU=4.528 ms: push=0.553 pipe=0.294 pass=1.990 draw=0.988 | avgRGB=(65,55,63)@99%)
+PN PN2_MK8D_ENC_CPU_MS          = 3.731 ms/frame (tot=12.017 ms / 83.2 FPS | push=0.516 pipe=0.244 pass=1.451 draw=0.901 sub=8.283)
+  [STRICT] peanuts_vk_bench rc=0 gpufaults=0 0 0 0 0 0 0 0
+
+=== Comparing G1 Summaries, Render Hashes, Bench Checksums & Source Identity (strict vs nostrict) ===
+  Strict    SO SHA: 8316062984432938df6ccb997eba1fca56e1f25dcb2f3ae0a3cf35ce0ad5e8d7 | G1=('34', '34', '0') (rc=0) | emu_rc=0 (0 0 0 0 0 0 0 0) | peanuts_rc=0 (0 0 0 0 0 0 0 0)
+  No-Strict SO SHA: 8d471326f8b9e12b79860c282521e4a70ffd7a75f0888196da0c9aa383c1e389 | G1=('34', '34', '0') (rc=0) | emu_rc=0 (0 0 0 0 0 0 0 0) | peanuts_rc=0 (0 0 0 0 0 0 0 0)
+  [PASS] android-info.env ANDROID_PATCHES_SHA256 identical: 41f9f8c0e9a53420a389bbbf8d1becf1aac616174904c603a3aa69e4af71ba76
+  [PASS] android-info.env ANDROID_PGO_SHA256 identical: 249c93384e26caa4b7ee17620898ebbe22acd1470db5394693c3f5abfa68e944
+  [PASS] android-info.env ANDROID_PGO_MESA_REF identical: dbfb907dbf0dcc32f49434c7d4d1ba81876ad280
+  [PASS] android-info.env ANDROID_PGO_PATCHES_SHA256 identical: 41f9f8c0e9a53420a389bbbf8d1becf1aac616174904c603a3aa69e4af71ba76
+  [PASS] android-info.env NDK_VERSION identical: android-ndk-r29, compiler=android35
+  [PASS] android-info.env ANDROID_API_TARGET identical: 35
+  [PASS] android-info.env ANDROID_MIN_API identical: 30
+  [PASS] android-info.env ANDROID_LINK_FLAGS identical: -Wl,-O3,--lto-O3,--icf=safe,--gc-sections
+  [PASS] android-info.env ANDROID_LTO identical: full
+  [PASS] android-info.env ANDROID_ZSTD identical: 1
+  [PASS] android-info.env ANDROID_CPU_FLAGS differ solely by -fno-strict-aliasing
+  [PASS] android-info.env ANDROID_SO_SHA256 matches both extracted .so binaries
+  [PASS] build-info.env MESA_COMMIT identical: dbfb907dbf0dcc32f49434c7d4d1ba81876ad280
+  [PASS] All 34 asserted G1 suites match identically (100% PASS on both)
+  [PASS] strict emu_vk_bench: rc=0 faults='0 0 0 0 0 0 0 0'
+  [PASS] strict peanuts_vk_bench: rc=0 faults='0 0 0 0 0 0 0 0'
+  [PASS] nostrict emu_vk_bench: rc=0 faults='0 0 0 0 0 0 0 0'
+  [PASS] nostrict peanuts_vk_bench: rc=0 faults='0 0 0 0 0 0 0 0'
+  [PASS] bench EMU_SW3_CKSUM bit-identical: avgRGB=(80,70,69) cov=99% px=0xff547680 sum=0xcab3af97
+  [PASS] bench EMU_SW4_CKSUM bit-identical: cksum=0x2d2af928
+  [PASS] bench EMU_N3DS2_PX bit-identical: top=(61,61,81)@99% bot=(82,85,80)@100% topPx=0xff6f6c68
+  [PASS] bench EMU_N3DS4_CKSUM bit-identical: cksum=0xd3c6a6f0
+  [PASS] bench PN_READINESS bit-identical: PEANUTS_READINESS: 11/11 PASS (api=1.4.370 dynRend=1 timeline=1 map2=1 placed=1 pushDesc=1 vtxDyn=1 gpl=1 exts=169)
+  [PASS] bench PN1_AVGRGB bit-identical: avgRGB=(65,55,63)@99%
+  [PASS] S4_HASH bit-identical: 0x003591eb23622325
+  [PASS] S7_HASH bit-identical: S7_HASH_A=0xf25e4e6e13528755 S7_HASH_B=0x7e54ddb54337ac55
+  [PASS] S8_HASH bit-identical: 0x032b6037f5e01ded
+  [PASS] MRT4_REF bit-identical: [ce2f25339a0d3425,af21122dc0396a8f,b8b60ea95ae88b7a,77fe1babd8d70b25]
+================================================================
+V3-5 DUAL-BUILD G1 PARITY GUARD: PASS
+================================================================
+End          : 2026-12-19T00:00:15+01:00
+=== Device cleanup (Rule 9 / G9) ===
+[MESA_PROPS POST] all debug.mesa.* empty (verified via getprop)
+[GPUFAULTS POST] 0 0 0 0 0 0 0 0
+End     : 2026-12-19T00:00:15+01:00

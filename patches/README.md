@@ -73,7 +73,7 @@ BUILD_VERSION=test PATCH_ONLY=1 BUILD_TARGET=glibc bash turnip_builder.sh   # in
 This clones Mesa and applies everything, then stops before downloading the
 NDK or compiling.
 
-## Active patch list (114 applied patches and one read-only guard)
+## Active patch list (119 applied patches and one read-only guard)
 
 | Patch | Purpose |
 |---|---|
@@ -192,3 +192,8 @@ NDK or compiling.
 | `a32-vk-graphics-state-ds-and-cb-attachment-fixes.patch` | Backport Mesa MR `!46980` (preserve dynamic depth/stencil state when binding a pipeline with `pDepthStencilState == NULL` / unused attachments) and merged `83a4a9fa313` (revert `ignore cbAttachmentCount when needed`). |
 | `a33-cache-db-corrupt-reset-and-nir-serialize-uint-max.patch` | Backport Mesa MR `!47586` (reset `mesa_cache_db` index hash table when recreating a corrupt index file) and MR `!47568` (`nir_serialize` object indices up to `UINT_MAX`). |
 | `a34-vk-tu-lifetime-null-bo-and-sync-oom-hardening.patch` | Backport Mesa MR `!47610` (multi-semaphore wait OOM + report device loss after partial queue submit), MR `!47402` (`vk_memory_trace_init` hash table NULL check), and four Turnip resource/NULL fixes (`tu_pipeline_allocate_cs` / GPL copy cleanup, `tu_BindBufferMemory2` NULL BO guard, `tu_query_pool_destroy` derived perf-query release, `tu_shader_destroy` on upload error; `whitebelyash`/`Amaral`). |
+| `b01-tu-scope-feedback-loop-flush-and-uma-default.patch` | Scope `a06`'s A7xx feedback-loop CCU/UCHE/WFI flush behind driconf `tu_feedback_loop_flush` (default `false`, enabled for `^(PCSX2\|ARMSX2)`, override `TU_FEEDBACK_LOOP_FLUSH=0\|1`), and restore `a13`'s `tu_expose_device_local_only_memory_type` default to `false` with upstream `application_name_match="Red Dead Redemption 2"` opt-in so all emulators and translation layers keep all-`HOST_VISIBLE` UMA memory types. |
+| `b02-tu-selective-static-to-dynamic-draw-state.patch` | Replace `a14`'s full `BITSET_SET_RANGE` dirtying on static-to-dynamic pipeline switches with an exact 13-bit `left_static_draw_states` mask (including `TU_DYNAMIC_STATE_BLEND_CONSTANTS`) so only draw-state slots leaving static control are re-emitted. |
+| `b03-tu-cs-inline-substream-and-fast-vk-format.patch` | Cache `cur_bo`, `cur_bo_map`, and `cur_bo_iova` on `struct tu_cs` with inline fast paths for `tu_cs_begin_sub_stream`, `tu_cs_end_draw_state`, and `tu_cs_alloc` (`size > 0` + overflow-safe bounds + `tu_cs_finish` cleanup), and inline the dense `vk_format_to_pipe_format` table lookup in `vk_format.h`. |
+| `b04-tu-push-desc-neon-and-nopad-zero.patch` | Use AArch64 NEON single-load 64B/16B compare-and-copy helpers in `tu_update_push_descriptor_set` when `!changed` (avoiding `memcmp` + `memcpy` double loads while keeping the `changed` short-circuit), and skip redundant tail-pad `memset` on unchanged UBO descriptors. |
+| `b05-compiler-nir-ir3-hotspots.patch` | Latch `may_have_derefs = false` in `ir3_optimize_loop` once no derefs remain, add a single-lane fast path (`wrmask == 1`) with `u_bit_scan()` in `regmask_get()`, and clear only dirty `pass_flags` without calling `nir_get_loop_from_first_loop_block()`. |

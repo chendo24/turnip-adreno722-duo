@@ -1,0 +1,219 @@
+From: Turnip Duo v15.1
+Subject: tu/vk: cache current BO in tu_cs with inline sub-stream/alloc fast paths and inline vk_format_to_pipe_format
+
+Targets PGO hotspots #4 (tu_cs_end_sub_stream, 991M) and #5
+(vk_format_to_pipe_format, 947M):
+- Caches cur_bo, cur_bo_map, and cur_bo_iova on struct tu_cs, enabling inline
+  fast paths for tu_cs_begin_sub_stream, tu_cs_end_draw_state, and tu_cs_alloc.
+- Inlines the dense [0..VK_FORMAT_ASTC_12x12_SRGB_BLOCK] table lookup for
+  vk_format_to_pipe_format directly in vk_format.h.
+---
+diff --git a/src/freedreno/vulkan/tu_cs.h b/src/freedreno/vulkan/tu_cs.h
+--- a/src/freedreno/vulkan/tu_cs.h
++++ b/src/freedreno/vulkan/tu_cs.h
+@@ -135,6 +135,11 @@
+    /* Idle read-only backing store, never part of a live IB list. */
+    struct tu_bo *spare_bo;
+ 
++   /* Cached current BO backing [start, end] for inline sub-stream/alloc fast paths */
++   struct tu_bo *cur_bo;
++   uint32_t *cur_bo_map;
++   uint64_t cur_bo_iova;
++
+    /* iova that this CS starts with in TU_CS_MODE_EXTERNAL */
+    uint64_t external_iova;
+ 
+@@ -289,15 +294,57 @@
+ static inline VkResult
+ tu_cs_begin_sub_stream(struct tu_cs *cs, uint32_t size, struct tu_cs *sub_cs)
+ {
++   if (likely(cs->status == VK_SUCCESS &&
++              cs->cur_bo &&
++              (size_t)(cs->end - cs->start) >= size)) {
++      uint32_t *cur = cs->start;
++      cs->cur = cur;
++      cs->reserved_end = cur + size;
++      sub_cs->start = cur;
++      sub_cs->cur = cur;
++      sub_cs->reserved_end = cur + size;
++      sub_cs->end = cur + size;
++      sub_cs->device = cs->device;
++      sub_cs->mode = TU_CS_MODE_EXTERNAL;
++      sub_cs->writeable = cs->writeable;
++      sub_cs->status = VK_SUCCESS;
++      sub_cs->cond_stack_depth = 0;
++      sub_cs->cur_bo = NULL;
++      sub_cs->external_iova = cs->cur_bo_iova +
++         (uint64_t)((uintptr_t)cur - (uintptr_t)cs->cur_bo_map);
++      return VK_SUCCESS;
++   }
+    return tu_cs_begin_sub_stream_aligned(cs, size, 1, sub_cs);
+ }
+ 
+-
+ VkResult
++tu_cs_alloc_slow(struct tu_cs *cs,
++                 uint32_t count,
++                 uint32_t size,
++                 struct tu_cs_memory *memory);
++
++static inline VkResult
+ tu_cs_alloc(struct tu_cs *cs,
+             uint32_t count,
+             uint32_t size,
+-            struct tu_cs_memory *memory);
++            struct tu_cs_memory *memory)
++{
++   if (likely(count && size && cs->status == VK_SUCCESS && cs->cur_bo)) {
++      size_t cur_off = (size_t)(cs->start - cs->cur_bo_map);
++      size_t aligned_off = (cur_off + (size - 1u)) & ~((size_t)size - 1u);
++      size_t need = (size_t)count * size;
++      size_t cap = (size_t)(cs->end - cs->cur_bo_map);
++      if (likely((size & (size - 1u)) == 0 && aligned_off <= cap && need <= cap - aligned_off)) {
++         uint32_t *ptr = cs->cur_bo_map + aligned_off;
++         memory->map = ptr;
++         memory->iova = cs->cur_bo_iova + aligned_off * sizeof(uint32_t);
++         memory->writeable = cs->writeable;
++         cs->start = cs->cur = cs->reserved_end = ptr + need;
++         return VK_SUCCESS;
++      }
++   }
++   return tu_cs_alloc_slow(cs, count, size, memory);
++}
+ 
+ struct tu_cs_entry
+ tu_cs_end_sub_stream(struct tu_cs *cs, struct tu_cs *sub_cs);
+@@ -305,6 +352,18 @@
+ static inline struct tu_draw_state
+ tu_cs_end_draw_state(struct tu_cs *cs, struct tu_cs *sub_cs)
+ {
++   if (likely(cs->status == VK_SUCCESS && sub_cs->status == VK_SUCCESS && cs->cur_bo)) {
++      uint32_t *start = cs->cur;
++      uint32_t *end = sub_cs->cur;
++      cs->cur = end;
++      cs->start = end;
++      return (struct tu_draw_state) {
++         .iova = cs->cur_bo_iova +
++                 (uint64_t)((uintptr_t)start - (uintptr_t)cs->cur_bo_map),
++         .size = (uint16_t)(end - start),
++         .writeable = sub_cs->writeable,
++      };
++   }
+    struct tu_cs_entry entry = tu_cs_end_sub_stream(cs, sub_cs);
+    if (!entry.bo)
+       return (struct tu_draw_state) {};
+diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
+--- a/src/freedreno/vulkan/tu_cs.cc
++++ b/src/freedreno/vulkan/tu_cs.cc
+@@ -179,6 +179,9 @@
+    cs->start = cs->reserved_end = cs->cur = start;
+    cs->end = end;
+    cs->refcount_bo = tu_bo_get_ref(suballoc_bo->bo);
++   cs->cur_bo = suballoc_bo->bo;
++   cs->cur_bo_map = static_cast<uint32_t *>(suballoc_bo->bo->map);
++   cs->cur_bo_iova = suballoc_bo->bo->iova;
+ }
+ 
+ /* Streams double their BOs up to the hardware IB limit. Only at that
+@@ -258,6 +261,9 @@
+    free(cs->entries);
+    free(cs->read_only.bos);
+    free(cs->read_write.bos);
++   cs->cur_bo = NULL;
++   cs->cur_bo_map = NULL;
++   cs->cur_bo_iova = 0;
+ }
+ 
+ static struct tu_bo *
+@@ -362,6 +368,9 @@
+ 
+    cs->start = cs->cur = cs->reserved_end = static_cast<uint32_t *>(new_bo->map);
+    cs->end = cs->start + tu_sanitize_ib_size(new_bo->size / sizeof(uint32_t));
++   cs->cur_bo = new_bo;
++   cs->cur_bo_map = cs->start;
++   cs->cur_bo_iova = new_bo->iova;
+ 
+    return VK_SUCCESS;
+ }
+@@ -493,8 +502,14 @@
+          struct tu_bo *bo = new_bos->bos[new_bos->bo_count - 1];
+          cs->end = static_cast<uint32_t *>(bo->map) +
+                    tu_sanitize_ib_size(bo->size / sizeof(uint32_t));
++         cs->cur_bo = bo;
++         cs->cur_bo_map = static_cast<uint32_t *>(bo->map);
++         cs->cur_bo_iova = bo->iova;
+       } else {
+          cs->end = NULL;
++         cs->cur_bo = NULL;
++         cs->cur_bo_map = NULL;
++         cs->cur_bo_iova = 0;
+       }
+ 
+       cs->writeable = writeable;
+@@ -549,7 +564,7 @@
+  *
+  */
+ VkResult
+-tu_cs_alloc(struct tu_cs *cs,
++tu_cs_alloc_slow(struct tu_cs *cs,
+             uint32_t count,
+             uint32_t size,
+             struct tu_cs_memory *memory)
+@@ -738,12 +753,19 @@
+    assert(!cs->writeable);
+ 
+    if (cs->read_only.bo_count) {
+-      cs->read_only.bos[0] = cs->read_only.bos[cs->read_only.bo_count - 1];
++      struct tu_bo *bo0 = cs->read_only.bos[cs->read_only.bo_count - 1];
++      cs->read_only.bos[0] = bo0;
+       cs->read_only.bo_count = 1;
+ 
+-      cs->start = cs->cur = cs->reserved_end = static_cast<uint32_t *>(cs->read_only.bos[0]->map);
+-      cs->end = cs->start + tu_sanitize_ib_size(cs->read_only.bos[0]->size /
+-                                                sizeof(uint32_t));
++      cs->start = cs->cur = cs->reserved_end = static_cast<uint32_t *>(bo0->map);
++      cs->end = cs->start + tu_sanitize_ib_size(bo0->size / sizeof(uint32_t));
++      cs->cur_bo = bo0;
++      cs->cur_bo_map = cs->start;
++      cs->cur_bo_iova = bo0->iova;
++   } else {
++      cs->cur_bo = NULL;
++      cs->cur_bo_map = NULL;
++      cs->cur_bo_iova = 0;
+    }
+ 
+    if (cs->read_write.bo_count) {
+diff --git a/src/vulkan/util/vk_format.h b/src/vulkan/util/vk_format.h
+--- a/src/vulkan/util/vk_format.h
++++ b/src/vulkan/util/vk_format.h
+@@ -36,7 +36,15 @@
+ extern const enum pipe_format vk_format_map[];
+ 
+ enum pipe_format
+-vk_format_to_pipe_format(VkFormat vkformat);
++vk_format_to_pipe_format_slow(VkFormat vkformat);
++
++static inline enum pipe_format
++vk_format_to_pipe_format(VkFormat vkformat)
++{
++   if (likely((uint32_t)vkformat <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK))
++      return vk_format_map[vkformat];
++   return vk_format_to_pipe_format_slow(vkformat);
++}
+ 
+ VkFormat
+ vk_format_from_pipe_format(enum pipe_format format);
+diff --git a/src/vulkan/util/vk_format.c b/src/vulkan/util/vk_format.c
+--- a/src/vulkan/util/vk_format.c
++++ b/src/vulkan/util/vk_format.c
+@@ -258,8 +258,9 @@
+ };
+ 
+ enum pipe_format
+-vk_format_to_pipe_format(VkFormat vkformat)
++vk_format_to_pipe_format_slow(VkFormat vkformat)
+ {
++   STATIC_ASSERT(ARRAY_SIZE(vk_format_map) == VK_FORMAT_ASTC_12x12_SRGB_BLOCK + 1);
+    if (vkformat >= ARRAY_SIZE(vk_format_map)) {
+       switch (vkformat) {
+       case VK_FORMAT_R10X6_UNORM_PACK16:

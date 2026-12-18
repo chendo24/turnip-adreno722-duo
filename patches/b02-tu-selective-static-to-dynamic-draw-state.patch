@@ -1,0 +1,143 @@
+From: Turnip Duo v15.1
+Subject: tu: track exact draw-state slots leaving static pipeline control
+
+Replaces patch a14's full BITSET_SET_RANGE dirtying of all dynamic graphics
+states on every static-to-dynamic pipeline switch with an exact 13-bit
+left_static_draw_states mask. Avoids unnecessary MSAA, fs_params, PC_CNTL,
+PC_RESTART_INDEX, bandwidth, disable_fs, blend_lrz, and draw-state rebuilds
+while still re-emitting every draw-state slot that left static control.
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -661,6 +661,7 @@
+ 
+    bool pipeline_blend_lrz, pipeline_bandwidth, pipeline_disable_fs;
+    uint32_t pipeline_draw_states;
++   uint32_t left_static_draw_states;
+ 
+    /* VK_QUERY_PIPELINE_STATISTIC_CLIPPING_INVOCATIONS_BIT and
+     * VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT are allowed to run simultaniously,
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -6475,9 +6475,10 @@
+          tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DYNAMIC + i, pipeline->dynamic_state[i]);
+    }
+ 
+-   if (cmd->state.pipeline_draw_states & ~set_state_mask)
+-      BITSET_SET_RANGE(cmd->vk.dynamic_graphics_state.dirty, 0,
+-                       MESA_VK_DYNAMIC_GRAPHICS_STATE_ENUM_MAX - 1);
++   const uint32_t left_static =
++      cmd->state.pipeline_draw_states & ~set_state_mask;
++   cmd->state.left_static_draw_states =
++      (cmd->state.left_static_draw_states | left_static) & ~set_state_mask;
+ 
+    cmd->state.pipeline_draw_states = set_state_mask;
+    u_foreach_bit(i, set_state_mask)
+@@ -9657,8 +9658,9 @@
+                     cmd->state.bound_gfx_pipeline->static_state_mask);
+       dyn_dirty = !BITSET_IS_EMPTY(cmd->vk.dynamic_graphics_state.dirty);
+    }
++   const uint32_t left_static = cmd->state.left_static_draw_states;
+    uint32_t dynamic_draw_state_dirty = 0;
+-   if (dyn_dirty ||
++   if (dyn_dirty || left_static ||
+        (cmd->state.dirty & TU_CMD_DIRTY_DRAW_STATE_EMIT_MASK)) {
+       dynamic_draw_state_dirty = tu_emit_draw_state<CHIP>(cmd);
+    }
+@@ -9676,6 +9678,9 @@
+    /* Fill draw stats for autotuner using cached per-draw bandwidth cost */
+    rp->drawcall_count++;
+    if (unlikely(!cmd->state.cached_draw_bw_valid || dyn_dirty ||
++                (left_static & ((1u << TU_DYNAMIC_STATE_BLEND) |
++                                (1u << TU_DYNAMIC_STATE_DS) |
++                                (1u << TU_DYNAMIC_STATE_RB_DEPTH_CNTL))) ||
+                 (cmd->state.dirty & (TU_CMD_DIRTY_DRAW_STATE_EMIT_MASK | TU_CMD_DIRTY_DRAW_STATE)))) {
+       uint32_t bw = cmd->state.bandwidth.color_bandwidth_per_sample;
+       const uint32_t depth_bandwidth = cmd->state.bandwidth.depth_cpp_per_sample;
+@@ -9809,6 +9814,9 @@
+ 
+    bool dirty_lrz =
+       (dirty & (TU_CMD_DIRTY_LRZ | TU_CMD_DIRTY_DISABLE_FS)) ||
++      (left_static & ((1u << TU_DYNAMIC_STATE_DS) |
++                      (1u << TU_DYNAMIC_STATE_RB_DEPTH_CNTL) |
++                      (1u << TU_DYNAMIC_STATE_BLEND))) ||
+       (dyn_dirty &&
+        (BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
+                     MESA_VK_DYNAMIC_DS_DEPTH_TEST_ENABLE) ||
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -4688,13 +4688,14 @@
+ {
+    struct tu_cs cs;
+    uint32_t dirty_draw_states = 0;
++   const uint32_t left_static = cmd->state.left_static_draw_states;
+ 
+ #define EMIT_STATE(name)                                                      \
+    emit_draw_state(&cmd->vk.dynamic_graphics_state, tu_##name##_state,        \
+                    ARRAY_SIZE(tu_##name##_state))
+ #define DRAW_STATE_COND(name, id, extra_cond, ...)                            \
+    if (!(cmd->state.pipeline_draw_states & (1u << id)) &&                     \
+-       (EMIT_STATE(name) || (extra_cond))) {                     \
++       (EMIT_STATE(name) || (left_static & (1u << id)) || (extra_cond))) {                     \
+       unsigned size = tu6_##name##_size<CHIP>(cmd->device, __VA_ARGS__);      \
+       if (size > 0) {                                                         \
+          tu_cs_begin_sub_stream(&cmd->sub_cs, size, &cs);                     \
+@@ -4708,9 +4709,9 @@
+    }
+ #define DRAW_STATE_FDM(name, id, ...)                                         \
+    if (!(cmd->state.pipeline_draw_states & (1u << id)) &&                     \
+-       (EMIT_STATE(name) || (cmd->state.dirty &                               \
+-                             (TU_CMD_DIRTY_FDM |                              \
+-                              TU_CMD_DIRTY_PER_VIEW_VIEWPORT)))) {                     \
++       (EMIT_STATE(name) || (left_static & (1u << id)) ||                     \
++        (cmd->state.dirty &                                                   \
++         (TU_CMD_DIRTY_FDM | TU_CMD_DIRTY_PER_VIEW_VIEWPORT)))) {                     \
+       if (cmd->state.has_fdm || cmd->state.per_layer_viewport) {              \
+          tu_cs_set_writeable(&cmd->sub_cs, true);                             \
+          tu6_emit_##name##_fdm(&cs, cmd, __VA_ARGS__);                        \
+@@ -4772,7 +4773,8 @@
+                    cmd->vk.dynamic_graphics_state.ms.alpha_to_one_enable,
+                    cmd->vk.dynamic_graphics_state.ms.sample_mask);
+    if (!cmd->state.pipeline_blend_lrz &&
+-       (EMIT_STATE(blend_lrz) || (cmd->state.dirty & TU_CMD_DIRTY_SUBPASS))) {
++       (EMIT_STATE(blend_lrz) || (left_static & (1u << TU_DYNAMIC_STATE_BLEND)) ||
++        (cmd->state.dirty & TU_CMD_DIRTY_SUBPASS))) {
+       tu_lrz_blend_status blend_status = tu6_calc_blend_lrz(
+          &cmd->vk.dynamic_graphics_state.cb, &cmd->state.vk_rp);
+       if (blend_status != cmd->state.lrz_blend_status) {
+@@ -4781,12 +4783,13 @@
+       }
+    }
+    if (!cmd->state.pipeline_bandwidth &&
+-       (EMIT_STATE(bandwidth) || (cmd->state.dirty & TU_CMD_DIRTY_SUBPASS)))
++       (EMIT_STATE(bandwidth) || (left_static & (1u << TU_DYNAMIC_STATE_BLEND)) ||
++        (cmd->state.dirty & TU_CMD_DIRTY_SUBPASS)))
+       tu_calc_bandwidth(&cmd->state.bandwidth, &cmd->vk.dynamic_graphics_state.cb,
+                         &cmd->state.vk_rp);
+ 
+    if (!cmd->state.pipeline_disable_fs &&
+-       (EMIT_STATE(disable_fs) ||
++       (EMIT_STATE(disable_fs) || (left_static & (1u << TU_DYNAMIC_STATE_BLEND)) ||
+         (cmd->state.dirty & (TU_CMD_DIRTY_SUBPASS | TU_CMD_DIRTY_FS |
+                              TU_CMD_DIRTY_DISABLE_FS)))) {
+       bool disable_fs = tu_calc_disable_fs(
+@@ -4801,7 +4804,7 @@
+       }
+    }
+ 
+-   DRAW_STATE(blend_constants, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
++   DRAW_STATE(blend_constants, TU_DYNAMIC_STATE_BLEND_CONSTANTS,
+               &cmd->vk.dynamic_graphics_state.cb);
+ 
+    if (cmd->device->physical_device->info->props.has_attachment_shading_rate) {
+@@ -4863,6 +4866,7 @@
+ #undef DRAW_STATE_COND
+ #undef EMIT_STATE
+ 
++   cmd->state.left_static_draw_states = 0;
+    return dirty_draw_states;
+ }
+ TU_GENX(tu_emit_draw_state);

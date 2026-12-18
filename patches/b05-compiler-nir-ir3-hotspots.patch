@@ -1,0 +1,87 @@
+From: Turnip Duo v15.1
+Subject: nir/ir3: latch deref absence, fast regmask_get, and dirty-only pass_flags clear
+
+Targets PGO compiler hotspots:
+- ir3_has_instr_type (407M): latches may_have_derefs=false in ir3_optimize_loop
+  once all derefs are gone (subsequent passes never re-introduce derefs).
+- regmask_get (402M): branchless single-lane fast path (wrmask == 1) and
+  u_bit_scan() for multi-lane masks.
+- nir_shader_clear_pass_flags (409M): skips redundant zero stores on clean
+  instructions/loops and avoids nir_get_loop_from_first_loop_block call.
+---
+diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -341,6 +341,7 @@
+ 
+    bool progress;
+    bool did_progress = false;
++   bool may_have_derefs = true;
+    unsigned lower_flrp = (s->options->lower_flrp16 ? 16 : 0) |
+                          (s->options->lower_flrp32 ? 32 : 0) |
+                          (s->options->lower_flrp64 ? 64 : 0);
+@@ -356,8 +357,11 @@
+       /* After I/O and variable lowering there are often no derefs.
+        * DCE and CSE cannot introduce one. Test once per iteration.
+        */
+-      const bool derefs = ir3_has_instr_type(s, nir_instr_type_deref);
+-      if (derefs)
++      const bool derefs = may_have_derefs &&
++                          ir3_has_instr_type(s, nir_instr_type_deref);
++      if (!derefs)
++         may_have_derefs = false;
++      else
+          progress |= OPT(s, nir_opt_deref);
+       progress |= OPT(s, nir_opt_dce);
+       progress |= OPT(s, nir_opt_cse);
+diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
+--- a/src/freedreno/ir3/ir3.h
++++ b/src/freedreno/ir3/ir3.h
+@@ -3416,13 +3416,17 @@
+    enum ir3_reg_file file;
+    unsigned num = post_ra_reg_num(reg);
+    unsigned n = ir3_reg_file_offset(reg, num, regmask->mergedregs, &file);
+-   if (reg->flags & IR3_REG_RELATIV) {
+-      return __regmask_get(regmask, file, n, size * reg->size);
++   if (likely(!(reg->flags & IR3_REG_RELATIV))) {
++      unsigned mask = reg->wrmask;
++      if (likely(mask == 1))
++         return __regmask_get(regmask, file, n, size);
++      while (mask) {
++         unsigned i = u_bit_scan(&mask);
++         if (__regmask_get(regmask, file, n + i * size, size))
++            return true;
++      }
+    } else {
+-      for (unsigned mask = reg->wrmask; mask; mask >>= 1, n += size)
+-         if (mask & 1)
+-            if (__regmask_get(regmask, file, n, size))
+-               return true;
++      return __regmask_get(regmask, file, n, size * reg->size);
+    }
+    return false;
+ }
+diff --git a/src/compiler/nir/nir.c b/src/compiler/nir/nir.c
+--- a/src/compiler/nir/nir.c
++++ b/src/compiler/nir/nir.c
+@@ -2237,13 +2237,15 @@
+    nir_foreach_function_impl(impl, shader) {
+       nir_foreach_block(block, impl) {
+          nir_foreach_instr(instr, block) {
+-            instr->pass_flags = 0;
++            if (instr->pass_flags)
++               instr->pass_flags = 0;
+          }
+ 
+-         nir_loop *loop = nir_get_loop_from_first_loop_block(block);
+-
+-         if (loop)
+-            loop->pass_flags = 0;
++         if (block->cf_node.parent->type == nir_cf_node_loop) {
++            nir_loop *loop = nir_cf_node_as_loop(block->cf_node.parent);
++            if (loop->pass_flags)
++               loop->pass_flags = 0;
++         }
+       }
+    }
+ }
