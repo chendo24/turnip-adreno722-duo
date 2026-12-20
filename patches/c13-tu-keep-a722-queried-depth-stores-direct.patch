@@ -1,0 +1,43 @@
+From: Turnip Duo
+Subject: tu/a722: use direct rendering for nxnative queried depth stores
+
+On a 1 MiB A722, avoid alternating tiled depth-only passes with
+short direct slices using the same occlusion query workload. Do not remove
+queries or change sync, the application's timeout, or depth test semantics.
+Two Temple of Time hangs stopped in the same 720x720 occlusion pass.
+An instrumented replay last reported the system-memory CCU transition
+after tiled rendering. Treat this as a scoped workaround, since a command
+processor breadcrumb cannot identify the exact stalled instruction.
+---
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -2432,6 +2432,28 @@
+          return forced("Preserve reloaded MRT and depth in sysmem", render_mode::SYSMEM);
+    }
+ 
++   /* On A722, nxnative slices depth rendering into query-bearing
++    * passes. A small slice already runs in sysmem. A larger slice may
++    * switch to tiled rendering and replay the query and LRZ setup for
++    * every tile just to spill depth and reload it for another slice.
++    * Keep these single-target depth stores in the direct path. Avoid
++    * affecting transient depth, color passes, MSAA, attachment reads,
++    * feedback and applications with a different engine.
++    */
++   if (small_gmem && small_draw_candidate && tile_count > 1 &&
++       config.is_enabled(algorithm::BANDWIDTH) && !config.test(mod_flag::BIG_GMEM) &&
++       pass->attachment_count == 1 && pass->subpass_count == 1 &&
++       pass->subpasses[0].color_count == 0 &&
++       pass->subpasses[0].depth_stencil_attachment.attachment == 0 &&
++       cmd_state->lrz.image_view && rp_state->occlusion_query_count_in_rp &&
++       !has_gmem_input_att && !has_transient_msaa_resolve &&
++       pass->attachments[0].samples == VK_SAMPLE_COUNT_1_BIT &&
++       pass->attachments[0].store && !pass->attachments[0].will_be_resolved) {
++      const char *engine = device->instance->vk.app_info.engine_name;
++      if (engine && !strcmp(engine, "nxnative"))
++         return forced("A722 queried depth store", render_mode::SYSMEM);
++   }
++
+    bool tune_small_a722 = false;
+    if (small_gmem && config.is_enabled(algorithm::BANDWIDTH) && rp_state->drawcall_count >= 1) {
+       if (has_gmem_input_att || has_transient_msaa_resolve) {

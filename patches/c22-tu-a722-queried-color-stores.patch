@@ -1,0 +1,84 @@
+From: Turnip Duo
+Subject: tu/a722: keep nxnative stored color query slices direct
+
+A second Temple of Time timeout reached sysmem setup with a 640 x 360
+two-attachment color/depth pass and an occlusion query. Its submission
+contained 23 direct passes and one tiled pass. The preceding two frames
+also had one isolated tiled pass in the same part of the frame.
+
+Keep a single color target with depth direct. Leave multiple color
+targets and color-only work to the tuner. This preserves tile reuse in
+full-screen deferred rendering and postprocessing. Retain the previous
+depth-only fix, explicit mode overrides, feedback handling, input reads,
+MSAA and the ordinary path for other applications. Record the incoming
+CCU mode and presence of color slots in unused bits of the existing
+diagnostic marker. This scopes a workaround without attributing the
+hardware timeout to a specific register or command.
+
+Generated-by: LLM
+---
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -2454,6 +2454,34 @@
+          return forced("A722 queried depth store", render_mode::SYSMEM);
+    }
+ 
++   /* The same query stream can alternate between stored color/depth
++    * slices and direct draws. A single tiled slice requires per-tile
++    * replay and a CCU mode change on the next direct slice. On A722
++    * cover one color target with depth. Keep MRT, color-only, input,
++    * feedback and multisample passes on the ordinary path.
++    */
++   if (small_gmem && small_draw_candidate && tile_count > 1 &&
++       config.is_enabled(algorithm::BANDWIDTH) && !config.test(mod_flag::BIG_GMEM) &&
++       rp_state->occlusion_query_count_in_rp && pass->subpass_count == 1 &&
++       pass->attachment_count == 2 && pass->subpasses[0].color_count == 1 &&
++       pass->subpasses[0].depth_stencil_attachment.attachment != VK_ATTACHMENT_UNUSED &&
++       !has_gmem_input_att &&
++       !has_transient_msaa_resolve && !pass->subpasses[0].feedback_loop_color &&
++       !pass->subpasses[0].feedback_loop_ds && !pass->subpasses[0].feedback_invalidate) {
++      const char *engine = device->instance->vk.app_info.engine_name;
++      if (engine && !strcmp(engine, "nxnative")) {
++         bool stored = false, single_sample = true;
++         for (uint32_t i = 0; i < pass->attachment_count; ++i) {
++            const auto &att = pass->attachments[i];
++            stored |= att.store;
++            single_sample &= att.samples == VK_SAMPLE_COUNT_1_BIT &&
++                             !att.will_be_resolved;
++         }
++         if (stored && single_sample)
++            return forced("A722 queried color store", render_mode::SYSMEM);
++      }
++   }
++
+    bool tune_small_a722 = false;
+    if (small_gmem && config.is_enabled(algorithm::BANDWIDTH) && rp_state->drawcall_count >= 1) {
+       if (has_gmem_input_att || has_transient_msaa_resolve) {
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -3850,7 +3850,10 @@
+       ((unsigned)s.rp.has_tess << 7) |
+       ((unsigned)!!s.rp.lrz_write_disable_reason << 8) |
+       ((unsigned)!!s.rp.force_render_mode_reason << 9) |
+-      ((unsigned)s.rp.sysmem_single_prim_mode << 10);
++      ((unsigned)s.rp.sysmem_single_prim_mode << 10) |
++      ((unsigned)(s.ccu_state == TU_CMD_CCU_GMEM) << 11) |
++      ((unsigned)(s.ccu_state == TU_CMD_CCU_SYSMEM) << 12) |
++      ((unsigned)!!sp.color_count << 13);
+    p.last = p_atomic_inc_return(&log.pass);
+    if (!p.first)
+       p.first = p.last;
+diff --git a/src/freedreno/vulkan/tu_duo_log.cc b/src/freedreno/vulkan/tu_duo_log.cc
+--- a/src/freedreno/vulkan/tu_duo_log.cc
++++ b/src/freedreno/vulkan/tu_duo_log.cc
+@@ -87,7 +87,7 @@
+       }
+    }
+    if (log.level && (nxnative || log.level == 2))
+-      duo_line(dev, false, "event=queue schema=2 level=%u ctx=%u flags=0x%x"
++      duo_line(dev, false, "event=queue schema=3 level=%u ctx=%u flags=0x%x"
+                " nxnative=%u runlog=%u history=%u slow_ms=200",
+                log.level, ctx, flags, log.nxnative, log.to_file, TU_DUO_HISTORY);
+ }

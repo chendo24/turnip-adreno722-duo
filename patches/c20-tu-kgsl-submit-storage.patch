@@ -1,0 +1,250 @@
+From: Turnip Duo
+Subject: tu/kgsl: reserve submission storage before touching the GPU
+
+Do not write a null command, boundary, bind or range on host allocation
+failure. Reject an incomplete submission before sending commands or
+publishing any signal. Fit ordinary wait lists and signal flags into
+64 shared bytes on arm64. Reuse larger allocations across submits and
+trim them on return to the cache. Avoid allocating after a successful
+kernel submit. Count only owned sync FDs during partial duplication.
+
+Generated-by: LLM
+---
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -2102,7 +2102,59 @@
+     */
+    struct kgsl_syncobj signal_payload;
+    struct util_dynarray signal_fds;
++
++   /* Wait pointers and signal-point flags have disjoint lifetimes. */
++   struct util_dynarray extra;
++   alignas(void *) unsigned char local[8 * sizeof(void *)];
++   bool allocation_failed;
+ };
++
++/* A failed grow must stop the entire batch before its first ioctl. The
++ * command collection callbacks are void, so remember failure until submit.
++ */
++template <typename T>
++static inline T *
++kgsl_submit_grow(tu_kgsl_queue_submit *submit, util_dynarray *array,
++                 unsigned count = 1)
++{
++   if (unlikely(submit->allocation_failed || !count))
++      return nullptr;
++   auto *p = static_cast<T *>(util_dynarray_grow(array, T, count));
++   if (unlikely(!p))
++      submit->allocation_failed = true;
++   return p;
++}
++
++static inline void *
++kgsl_submit_scratch(tu_kgsl_queue_submit *submit)
++{
++   return submit->extra.data ? submit->extra.data : submit->local;
++}
++
++static inline bool
++kgsl_submit_prepare(tu_kgsl_queue_submit *submit, uint32_t waits, uint32_t signals)
++{
++   if (unlikely(submit->allocation_failed))
++      return false;
++   /* The empty path may append both the last timestamp and a carried
++    * dependency. Reserve the signal flags now, before kernel submission
++    * makes a later allocation failure impossible to report safely.
++    */
++   const uint64_t bytes = MAX2(((uint64_t)waits + 2) * sizeof(void *),
++                               (uint64_t)signals);
++   if (likely(bytes <= sizeof(submit->local)))
++      return true;
++   return bytes <= UINT_MAX &&
++          util_dynarray_ensure_cap(&submit->extra, (unsigned)bytes);
++}
++
++static VkResult
++kgsl_submit_oom(tu_device *device)
++{
++   tu_duo_note(device, "submit-storage", 0, 0,
++               VK_ERROR_OUT_OF_HOST_MEMORY, ENOMEM, 0);
++   return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
++}
+ 
+ static void
+ kgsl_submit_destroy(struct tu_device *device,
+@@ -2115,6 +2167,7 @@
+    util_dynarray_fini(&submit->ranges);
+    util_dynarray_fini(&submit->bind_cmds);
+    util_dynarray_fini(&submit->signal_fds);
++   util_dynarray_fini(&submit->extra);
+    vk_free(&device->vk.alloc, submit);
+ }
+ 
+@@ -2144,6 +2197,9 @@
+    if (unlikely(submit->signal_fds.capacity > 4u * 1024u))
+       util_dynarray_fini(&submit->signal_fds);
+    kgsl_syncobj_init(&submit->signal_payload, false);
++   submit->allocation_failed = false;
++   if (unlikely(submit->extra.capacity > 4u * 1024u))
++      util_dynarray_fini(&submit->extra);
+ 
+    util_dynarray_clear(&submit->commands);
+    util_dynarray_clear(&submit->cmd_boundaries);
+@@ -2178,9 +2234,10 @@
+    struct tu_kgsl_queue_submit *submit =
+       static_cast<struct tu_kgsl_queue_submit *>(_submit);
+ 
+-   struct kgsl_command_object *cmds = static_cast<struct kgsl_command_object *>(
+-      util_dynarray_grow(&submit->commands, struct kgsl_command_object,
+-                      num_entries));
++   auto *cmds = kgsl_submit_grow<kgsl_command_object>(
++      submit, &submit->commands, num_entries);
++   if (unlikely(!cmds))
++      return;
+ 
+    for (unsigned i = 0; i < num_entries; i++) {
+       cmds[i] = (struct kgsl_command_object) {
+@@ -2201,8 +2258,11 @@
+ 
+    uint32_t cur_idx = util_dynarray_num_elements(&submit->commands,
+                                                  struct kgsl_command_object);
+-   if (cur_idx > 0)
+-      util_dynarray_append(&submit->cmd_boundaries, cur_idx);
++   if (cur_idx > 0) {
++      auto *boundary = kgsl_submit_grow<uint32_t>(submit, &submit->cmd_boundaries);
++      if (likely(boundary))
++         *boundary = cur_idx;
++   }
+ }
+ 
+ static void
+@@ -2214,6 +2274,9 @@
+ {
+    struct tu_kgsl_queue_submit *submit =
+       static_cast<struct tu_kgsl_queue_submit *>(_submit);
++
++   if (unlikely(submit->allocation_failed))
++      return;
+ 
+    if (vma != submit->cur_vma) {
+       unsigned range_count =
+@@ -2226,29 +2289,32 @@
+          last_bind->numranges = range_count - submit->cur_vma_range_start;
+       }
+ 
+-      struct kgsl_gpu_aux_command_bind bind = {
++      auto *bind = kgsl_submit_grow<kgsl_gpu_aux_command_bind>(
++         submit, &submit->bind_cmds);
++      if (unlikely(!bind))
++         return;
++      *bind = (struct kgsl_gpu_aux_command_bind) {
+          .rangeslist = submit->ranges.size,
+          .numranges = 0,
+          .rangesize = sizeof(struct kgsl_gpumem_bind_range),
+          .target = vma->kgsl.virtual_bo->gem_handle,
+       };
+ 
+-
+-      util_dynarray_append(&submit->bind_cmds, bind);
+-
+       submit->cur_vma = vma;
+       submit->cur_vma_range_start = range_count;
+    }
+ 
+-   struct kgsl_gpumem_bind_range range = {
++   auto *range = kgsl_submit_grow<kgsl_gpumem_bind_range>(
++      submit, &submit->ranges);
++   if (unlikely(!range))
++      return;
++   *range = (struct kgsl_gpumem_bind_range) {
+       .child_offset = bo_offset,
+       .target_offset = vma_offset,
+       .length = size,
+       .child_id = bo ? bo->gem_handle : 0,
+       .op = bo ? KGSL_GPUMEM_RANGE_OP_BIND : KGSL_GPUMEM_RANGE_OP_UNBIND,
+    };
+-
+-   util_dynarray_append(&submit->ranges, range);
+ }
+ 
+ /* We don't know the actual CPU pointers until we've finished adding all the
+@@ -2289,7 +2355,10 @@
+                        const struct kgsl_syncobj **waits, uint32_t wait_count)
+ {
+    struct tu_device *device = queue->device;
+-   const struct kgsl_syncobj *carry[wait_count + 1];
++   /* The caller has already consumed this list and reserved two spare
++    * entries. Compact in place, writing only at or behind the read index.
++    */
++   const struct kgsl_syncobj **carry = waits;
+    uint32_t count = 0;
+ 
+    for (uint32_t i = 0; i < wait_count; i++) {
+@@ -2334,6 +2403,9 @@
+ {
+    struct tu_kgsl_queue_submit *submit =
+       static_cast<struct tu_kgsl_queue_submit *>(_submit);
++
++   if (unlikely(!kgsl_submit_prepare(submit, wait_count, signal_count)))
++      return kgsl_submit_oom(queue->device);
+ 
+ #if HAVE_PERFETTO
+    uint64_t start_ts = tu_perfetto_begin_submit();
+@@ -2346,7 +2418,8 @@
+        * though it will return an incremented fence timestamp (which will
+        * never be signaled).
+        */
+-      const struct kgsl_syncobj *wait_semaphores[wait_count + 2];
++      auto **wait_semaphores =
++         static_cast<const kgsl_syncobj **>(kgsl_submit_scratch(submit));
+       for (uint32_t i = 0; i < wait_count; i++) {
+          wait_semaphores[i] = &container_of(waits[i].sync,
+                                             struct vk_kgsl_syncobj, vk)
+@@ -2378,6 +2451,17 @@
+              KGSL_SYNCOBJ_STATE_UNSIGNALED); // Would wait forever
+ 
+       if (wait_sync.state == KGSL_SYNCOBJ_STATE_FD) {
++         /* Reserve before duplicating FDs. Count only successful entries
++          * so the cleanup loop always owns exactly those descriptors.
++          */
++         assert(submit->signal_fds.size == 0);
++         if (signal_count &&
++             (signal_count > UINT_MAX / sizeof(int) ||
++              !util_dynarray_ensure_cap(&submit->signal_fds,
++                                        signal_count * sizeof(int)))) {
++            kgsl_syncobj_destroy(&wait_sync);
++            return kgsl_submit_oom(queue->device);
++         }
+          /* The last signal takes the original, the others a duplicate. */
+          for (uint32_t i = 0; i < signal_count; i++) {
+             int fd = wait_sync.fd;
+@@ -2389,7 +2473,8 @@
+                   return result;
+                }
+             }
+-            util_dynarray_append(&submit->signal_fds, fd);
++            *util_dynarray_element(&submit->signal_fds, int, i) = fd;
++            submit->signal_fds.size += sizeof(int);
+          }
+          if (signal_count == 0)
+             close(wait_sync.fd);
+@@ -2418,7 +2503,8 @@
+        */
+       wait_sync = container_of(waits[0].sync, struct vk_kgsl_syncobj, vk)->syncobj;
+    } else {
+-      const struct kgsl_syncobj *wait_semaphores[wait_count + 1];
++      auto **wait_semaphores =
++         static_cast<const kgsl_syncobj **>(kgsl_submit_scratch(submit));
+       uint32_t total_waits = wait_count;
+       for (uint32_t i = 0; i < wait_count; i++) {
+          wait_semaphores[i] = &container_of(waits[i].sync, struct vk_kgsl_syncobj, vk)->syncobj;
+@@ -2689,7 +2775,7 @@
+    struct tu_kgsl_queue_submit *submit =
+       static_cast<struct tu_kgsl_queue_submit *>(_submit);
+ 
+-   bool is_point[vk_submit->signal_count + 1];
++   auto *is_point = static_cast<unsigned char *>(kgsl_submit_scratch(submit));
+    for (uint32_t i = 0; i < vk_submit->signal_count; i++) {
+       is_point[i] = vk_queue_submit_signals_point(vk_submit, i);
+       if (is_point[i])

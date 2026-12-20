@@ -73,7 +73,7 @@ BUILD_VERSION=test PATCH_ONLY=1 BUILD_TARGET=glibc bash turnip_builder.sh   # in
 This clones Mesa and applies everything, then stops before downloading the
 NDK or compiling.
 
-## Active patch list (119 applied patches and one read-only guard)
+## Active patch list (134 applied patches and one read-only guard)
 
 | Patch | Purpose |
 |---|---|
@@ -197,3 +197,18 @@ NDK or compiling.
 | `b03-tu-cs-inline-substream-and-fast-vk-format.patch` | Cache `cur_bo`, `cur_bo_map`, and `cur_bo_iova` on `struct tu_cs` with inline fast paths for `tu_cs_begin_sub_stream`, `tu_cs_end_draw_state`, and `tu_cs_alloc` (`size > 0` + overflow-safe bounds + `tu_cs_finish` cleanup), and inline the dense `vk_format_to_pipe_format` table lookup in `vk_format.h`. |
 | `b04-tu-push-desc-neon-and-nopad-zero.patch` | Use AArch64 NEON single-load 64B/16B compare-and-copy helpers in `tu_update_push_descriptor_set` when `!changed` (avoiding `memcmp` + `memcpy` double loads while keeping the `changed` short-circuit), and skip redundant tail-pad `memset` on unchanged UBO descriptors. |
 | `b05-compiler-nir-ir3-hotspots.patch` | Latch `may_have_derefs = false` in `ir3_optimize_loop` once no derefs remain, add a single-lane fast path (`wrmask == 1`) with `u_bit_scan()` in `regmask_get()`, and clear only dirty `pass_flags` without calling `nir_get_loop_from_first_loop_block()`. |
+| `c02-tu-plan-graphics-constants.patch` | Calculate immutable packet sizes when linking graphics stages. Each draw still reads current addresses and push data. |
+| `c04-tu-a722-small-draw-tile-replay.patch` | Include tile replay cost when the A722 autotuner compares small opaque draws with direct rendering. |
+| `c05-tu-pack-uniform-dynamic-offsets.patch` | Use the packed layout of all-uniform dynamic buffer offsets. Retain the general path for mixed layouts. |
+| `c10-tu-preserve-dynamic-feedback-across-passes.patch` | Apply the current attachment feedback mask when a render pass starts with unchanged dynamic state. |
+| `c11-tu-kgsl-bounded-fault-history.patch` | Keep a bounded history for KGSL. Write numeric diagnostics to the existing game log when the app provides it. |
+| `c13-tu-keep-a722-queried-depth-stores-direct.patch` | Keep eligible single-sample depth stores with occlusion queries on the direct rendering path in nxnative on the 1 MiB A722. |
+| `c14-tu-kgsl-bound-wait-storage.patch` | Check fence array allocation and reserve descriptor space before exporting synchronization files. |
+| `c15-tu-kgsl-share-retirement-check.patch` | Use one retirement timestamp for ordered fences on a common KGSL queue. Other cases follow the general path. |
+| `c16-tu-kgsl-account-before-cache-unlock.patch` | Account for cached buffer bytes before dropping the mutex so a concurrent drain observes the updated total. |
+| `c17-tu-kgsl-propagate-poll-faults.patch` | Distinguish timeouts from failed timestamp reads and poll errors. |
+| `c18-tu-duo-summarize-wait-windows.patch` | Report submission and CPU wait durations in bounded intervals. Separate wait counts at 33.33 ms and 66.67 ms. |
+| `c19-vk-snapshot-timeline-and-preserve-polls.patch` | Read the completed timeline value under its mutex and keep explicit zero-timeout checks nonblocking. |
+| `c20-tu-kgsl-submit-storage.patch` | Reserve submission and signal storage before passing command buffers or sparse mappings to KGSL. Release only owned file descriptors. |
+| `c21-vk-park-emulated-timeline-wait-any.patch` | Wake blocking ANY waits on unpublished emulated timeline values. Use kernel-backed waits for fully submitted points. |
+| `c22-tu-a722-queried-color-stores.patch` | Keep single-sample passes with one color target, depth, a stored attachment and a visibility query direct on A722 with nxnative. Include the incoming CCU mode in the existing diagnostic flags. |

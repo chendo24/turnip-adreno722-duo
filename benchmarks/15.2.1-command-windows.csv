@@ -1,0 +1,290 @@
+scene,interval,driver_time_ms,device_destroy,window_cmds,max_us,max_ib,submit_33ms,sem_33ms,sem_67ms,fence_33ms,fence_67ms
+"BOTW, first roof visit",1,25159,0,2,284,1,0,0,0,0,0
+"BOTW, first roof visit",2,40166,0,932,1033,3,0,0,0,0,0
+"BOTW, first roof visit",3,55179,0,1145,838,4,0,0,0,0,0
+"BOTW, first roof visit",4,70209,0,11638,5597,4,0,0,0,0,0
+"BOTW, first roof visit",5,85209,0,12856,2776,3,0,0,0,0,0
+"BOTW, first roof visit",6,100210,0,12807,1689,3,0,0,0,0,0
+"BOTW, first roof visit",7,115222,0,12851,865,3,0,0,0,0,0
+"BOTW, first roof visit",8,130235,0,12862,2082,2,0,0,0,0,0
+"BOTW, first roof visit",9,145235,0,12867,4872,3,0,0,0,0,0
+"BOTW, first roof visit",10,160236,0,13014,1396,3,0,0,0,0,0
+"BOTW, first roof visit",11,175244,0,6672,1469,4,0,0,0,0,0
+"BOTW, first roof visit",12,190257,0,2683,1778,2,0,0,0,0,0
+"BOTW, first roof visit",13,205262,0,6308,1843,4,0,0,0,0,0
+"BOTW, first roof visit",14,220263,0,12850,1107,2,0,0,0,0,0
+"BOTW, first roof visit",15,235263,0,12600,5891,3,0,0,0,0,0
+"BOTW, first roof visit",16,250270,0,10690,4215,4,0,0,0,0,0
+"BOTW, second roof visit",1,15007,0,511,816,3,0,0,0,0,0
+"BOTW, second roof visit",2,30029,0,1049,711,4,0,0,0,0,0
+"BOTW, second roof visit",3,45030,0,7250,1571,5,0,0,0,0,0
+"BOTW, second roof visit",4,60031,0,12786,1400,2,0,0,0,0,0
+"BOTW, second roof visit",5,75031,0,12823,3094,3,0,0,0,0,0
+"BOTW, second roof visit",6,90031,0,12830,999,3,0,0,0,0,0
+"BOTW, second roof visit",7,105032,0,12849,2372,3,0,0,0,0,0
+"BOTW, second roof visit",8,120033,0,12859,5950,2,0,0,0,0,0
+"BOTW, second roof visit",9,135034,0,12814,2482,3,0,0,0,0,0
+"BOTW, second roof visit",10,150034,0,10877,4609,4,0,0,0,0,0
+"BOTW, second roof visit",11,165035,0,8218,6234,3,0,0,0,0,0
+"BOTW, temple and tower",1,15013,0,554,1102,3,0,0,0,0,0
+"BOTW, temple and tower",2,30044,0,1131,690,5,0,0,0,0,0
+"BOTW, temple and tower",3,45045,0,5204,4380,5,0,0,0,0,0
+"BOTW, temple and tower",4,60052,0,10197,3088,3,0,0,0,0,0
+"BOTW, temple and tower",5,75052,0,11029,11455,3,0,0,0,0,0
+"BOTW, temple and tower",6,90052,0,10928,3299,3,0,0,0,0,0
+"BOTW, temple and tower",7,105055,0,10715,3031,3,0,0,0,0,0
+"BOTW, temple and tower",8,120070,0,10716,1607,3,0,0,0,0,0
+"BOTW, temple and tower",9,135083,0,10823,2954,3,0,0,0,0,0
+"BOTW, temple and tower",10,150095,0,11107,1812,3,0,0,0,0,0
+"BOTW, temple and tower",11,165096,0,10902,2276,3,0,0,0,0,0
+"BOTW, temple and tower",12,180096,0,11276,6452,3,0,0,0,0,0
+"BOTW, temple and tower",13,195105,0,11011,3502,3,0,0,0,0,0
+"BOTW, temple and tower",14,210119,0,10932,2956,2,0,0,0,0,0
+"BOTW, temple and tower",15,225120,0,10940,3629,3,0,0,0,0,0
+"BOTW, temple and tower",16,240121,0,11610,4963,2,0,0,0,0,0
+"BOTW, temple and tower",17,255125,0,11546,2215,2,0,0,0,0,0
+"BOTW, temple and tower",18,270126,0,11582,1940,3,0,0,0,0,0
+"BOTW, temple and tower",19,285126,0,11131,3870,2,0,0,0,0,0
+"BOTW, temple and tower",20,300127,0,11848,2064,2,0,0,0,0,0
+"BOTW, temple and tower",21,315141,0,11126,5260,3,0,0,0,0,0
+"BOTW, temple and tower",22,330141,0,11505,2782,2,0,0,0,0,0
+"BOTW, temple and tower",23,345141,0,11104,3104,2,0,0,0,0,0
+"BOTW, temple and tower",24,360154,0,11371,5720,2,0,0,0,0,0
+"BOTW, temple and tower",25,375156,0,10752,2176,3,0,0,0,0,0
+"BOTW, temple and tower",26,390156,0,11457,5318,2,0,0,0,0,0
+"BOTW, temple and tower",27,405162,0,11060,3631,3,0,0,0,0,0
+"BOTW, temple and tower",28,420163,0,11451,4662,2,0,0,0,0,0
+"BOTW, temple and tower",29,435188,0,8261,3281,4,0,0,0,0,0
+"BOTW, temple and tower",30,450200,0,2636,1154,2,0,0,0,0,0
+"BOTW, temple and tower",31,465212,0,2700,1323,2,0,0,0,0,0
+"BOTW, temple and tower",32,480225,0,2702,1843,2,0,0,0,0,0
+"BOTW, temple and tower",33,495225,0,7057,2696,3,0,0,0,0,0
+"BOTW, temple and tower",34,510234,0,12678,1258,2,0,0,0,0,0
+"BOTW, temple and tower",35,525235,0,13284,2255,3,0,0,0,0,0
+"BOTW, temple and tower",36,540235,0,14018,6291,3,0,0,0,0,0
+"BOTW, temple and tower",37,555236,0,14605,2000,3,0,0,0,0,0
+"BOTW, temple and tower",38,570236,0,14308,3870,2,0,0,0,0,0
+"BOTW, temple and tower",39,585238,0,12304,2059,3,0,0,0,0,0
+"BOTW, temple and tower",40,600246,0,12452,1158,2,0,0,0,0,0
+"BOTW, temple and tower",41,615248,0,13116,2670,2,0,0,0,0,0
+"BOTW, temple and tower",42,630249,0,12498,1191,2,0,0,0,0,0
+"BOTW, temple and tower",43,645249,0,12314,1630,2,0,0,0,0,0
+"BOTW, temple and tower",44,660258,0,12761,3059,2,0,0,0,0,0
+"BOTW, temple and tower",45,675258,0,14114,6947,2,0,0,0,0,0
+"BOTW, temple and tower",46,690260,0,14618,5203,3,0,0,0,0,0
+"BOTW, temple and tower",47,705262,0,13695,1644,2,0,0,0,0,0
+"BOTW, temple and tower",48,720268,0,14190,5320,2,0,0,0,0,0
+"BOTW, temple and tower",49,735270,0,13630,3831,2,0,0,0,0,0
+"BOTW, temple and tower",50,750270,0,13985,2374,2,0,0,0,0,0
+"BOTW, temple and tower",51,765279,0,14008,1747,2,0,0,0,0,0
+"BOTW, temple and tower",52,780279,0,14625,1478,2,0,0,0,0,0
+"BOTW, temple and tower",53,795279,0,14360,1948,2,0,0,0,0,0
+"BOTW, temple and tower",54,810279,0,14345,2942,2,0,0,0,0,0
+"BOTW, temple and tower",55,825279,0,13522,3084,2,0,0,0,0,0
+"BOTW, temple and tower",56,840280,0,14671,3266,2,0,0,0,0,0
+"BOTW, temple and tower",57,855281,0,14732,2144,2,0,0,0,0,0
+"BOTW, temple and tower",58,870282,0,14785,3045,2,0,0,0,0,0
+"BOTW, temple and tower",59,885292,0,14168,3140,2,0,0,0,0,0
+"BOTW, temple and tower",60,900308,0,8001,1521,3,0,0,0,0,0
+"BOTW, temple and tower",61,915319,0,2720,953,3,0,0,0,0,0
+"BOTW, temple and tower",62,930330,0,2701,781,2,0,0,0,0,0
+"BOTW, temple and tower",63,945335,0,4359,796,3,0,0,0,0,0
+"BOTW, temple and tower",64,960345,0,12688,1610,2,0,0,0,0,0
+"BOTW, temple and tower",65,975345,0,13175,1238,3,0,0,0,0,0
+"BOTW, temple and tower",66,990345,0,12869,1687,2,0,0,0,0,0
+"BOTW, temple and tower",67,1005346,0,13356,1570,2,0,0,0,0,0
+"BOTW, temple and tower",68,1020346,0,12718,3232,3,0,0,0,0,0
+"BOTW, temple and tower",69,1035358,0,6087,4031,3,0,0,0,0,0
+"BOTW, temple and tower",70,1050358,0,9973,1544,3,0,0,0,0,0
+"BOTW, temple and tower",71,1065359,0,10880,2113,2,0,0,0,0,0
+"BOTW, temple and tower",72,1080360,0,11885,1372,2,0,0,0,0,0
+"BOTW, temple and tower",73,1095365,0,10690,1379,2,0,0,0,0,0
+"BOTW, temple and tower",74,1110394,0,11493,817,2,0,0,0,0,0
+"BOTW, temple and tower",75,1125395,0,14676,4326,2,0,0,0,0,0
+"BOTW, temple and tower",76,1140395,0,14731,885,2,0,0,0,0,0
+"BOTW, temple and tower",77,1155395,0,14338,6865,2,0,0,0,0,0
+"BOTW, temple and tower",78,1170395,0,12412,4020,2,0,0,0,0,0
+"BOTW, temple and tower",79,1185404,0,10604,1510,2,0,0,0,0,0
+"BOTW, temple and tower",80,1200407,0,10239,2494,2,0,0,0,0,0
+"BOTW, temple and tower",81,1215429,0,7804,1560,3,0,0,0,0,0
+"BOTW, temple and tower",82,1230443,0,8036,710,3,0,0,0,0,0
+"BOTW, temple and tower",83,1245454,0,7172,2992,2,0,0,0,0,0
+"BOTW, temple and tower",84,1260468,0,8157,3887,2,0,0,0,0,0
+"BOTW, temple and tower",85,1275479,0,6026,4782,2,0,0,0,0,0
+"BOTW, temple and tower",86,1290491,0,1196,1260,2,0,0,0,0,0
+"BOTW, temple and tower",87,1305501,0,900,2250,2,0,0,0,0,0
+"BOTW, temple and tower",88,1320512,0,900,1630,2,0,0,0,0,0
+"BOTW, temple and tower",89,1335522,0,900,1090,1,0,0,0,0,0
+"BOTW, temple and tower",90,1350533,0,900,1123,2,0,0,0,0,0
+"BOTW, temple and tower",91,1365544,0,900,1553,1,0,0,0,0,0
+"BOTW, temple and tower",92,1380555,0,900,1461,2,0,0,0,0,0
+"BOTW, temple and tower",93,1395566,0,900,1248,1,0,0,0,0,0
+"BOTW, temple and tower",94,1410578,0,900,1354,2,0,0,0,0,0
+"BOTW, temple and tower",95,1425590,0,900,1218,1,0,0,0,0,0
+"BOTW, temple and tower",96,1440604,0,900,2721,2,0,0,0,0,0
+"BOTW, temple and tower",97,1455619,0,900,634,1,0,0,0,0,0
+"BOTW, temple and tower",98,1470633,0,900,559,2,0,0,0,0,0
+"BOTW, temple and tower",99,1485648,0,900,764,2,0,0,0,0,0
+"BOTW, temple and tower",100,1500659,0,5076,2729,2,0,0,0,0,0
+"BOTW, temple and tower",101,1515672,0,7205,4442,2,0,0,0,0,0
+"BOTW, temple and tower",102,1530685,0,7327,1119,2,0,0,0,0,0
+"BOTW, temple and tower",103,1545698,0,7411,8916,2,0,0,0,0,0
+"BOTW, temple and tower",104,1560713,0,7468,5984,2,0,0,0,0,0
+"BOTW, temple and tower",105,1575713,0,6911,1025,2,0,0,0,0,0
+"BOTW, temple and tower",106,1590713,0,8696,1652,3,0,0,0,0,0
+"BOTW, temple and tower",107,1605714,0,9566,2861,2,0,0,0,0,0
+"BOTW, temple and tower",108,1620723,0,10142,1888,2,0,0,0,0,0
+"BOTW, temple and tower",109,1635725,0,9325,1459,2,0,0,0,0,0
+"BOTW, temple and tower",110,1650726,0,9307,1464,2,0,0,0,0,0
+"BOTW, temple and tower",111,1665737,0,9305,1554,2,0,0,0,0,0
+"BOTW, temple and tower",112,1680752,0,9286,2017,2,0,0,0,0,0
+"BOTW, temple and tower",113,1695753,0,10675,1349,3,0,0,0,0,0
+"BOTW, temple and tower",114,1710753,0,11463,3190,2,0,0,0,0,0
+"BOTW, temple and tower",115,1725760,0,11360,1755,3,0,0,0,0,0
+"BOTW, temple and tower",116,1740775,0,10207,3101,3,0,0,0,0,0
+"BOTW, temple and tower",117,1755788,0,2715,1585,3,0,0,0,0,0
+"BOTW, temple and tower",118,1770788,0,2267,770,2,0,0,0,0,0
+"BOTW, temple and tower",119,1785801,0,10786,961,3,0,0,0,0,0
+"BOTW, temple and tower",120,1800810,0,12839,2250,3,0,0,0,0,0
+"BOTW, temple and tower",121,1815811,0,13190,4974,2,0,0,0,0,0
+"BOTW, temple and tower",122,1830819,0,12981,3697,2,0,0,0,0,0
+"BOTW, temple and tower",123,1845831,0,13776,1511,3,0,0,0,0,0
+"BOTW, temple and tower",124,1860843,0,9799,1786,2,0,0,0,0,0
+"BOTW, temple and tower",125,1875856,0,6816,1406,2,0,0,0,0,0
+"BOTW, temple and tower",126,1890856,0,10925,3075,2,0,0,0,0,0
+"BOTW, temple and tower",127,1905856,0,11972,1223,2,0,0,0,0,0
+"BOTW, temple and tower",128,1920859,0,12324,2313,2,0,0,0,0,0
+"BOTW, temple and tower",129,1935860,0,14521,1645,2,0,0,0,0,0
+"BOTW, temple and tower",130,1950861,0,14402,4754,2,0,0,0,0,0
+"BOTW, temple and tower",131,1965861,0,14249,2143,2,0,0,0,0,0
+"BOTW, temple and tower",132,1980872,0,12922,2597,2,0,0,0,0,0
+"BOTW, temple and tower",133,1995885,0,9833,2860,2,0,0,0,0,0
+"BOTW, temple and tower",134,2010899,0,9535,2443,2,0,0,0,0,0
+"BOTW, temple and tower",135,2025911,0,9562,840,2,0,0,0,0,0
+"BOTW, temple and tower",136,2040921,0,9585,1012,2,0,0,0,0,0
+"BOTW, temple and tower",137,2055932,0,9585,1519,2,0,0,0,0,0
+"BOTW, temple and tower",138,2070946,0,9585,810,2,0,0,0,0,0
+"BOTW, temple and tower",139,2085958,0,9585,2722,2,0,0,0,0,0
+"BOTW, temple and tower",140,2100966,0,9585,1422,2,0,0,0,0,0
+"BOTW, temple and tower",141,2115979,0,9585,3013,2,0,0,0,0,0
+"BOTW, temple and tower",142,2130995,0,9585,1097,2,0,0,0,0,0
+"BOTW, temple and tower",143,2146008,0,9521,2697,2,0,0,0,0,0
+"BOTW, temple and tower",144,2161021,0,9451,1923,2,0,0,0,0,0
+"BOTW, temple and tower",145,2176022,0,8742,722,2,0,0,0,0,0
+"BOTW, temple and tower",146,2191046,0,2537,1105,2,0,0,0,0,0
+"BOTW, temple and tower",147,2206056,0,4984,2914,2,0,0,0,0,0
+"BOTW, temple and tower",148,2221065,0,8778,2470,2,0,0,0,0,0
+"BOTW, temple and tower",149,2236066,0,9253,2465,3,0,0,0,0,0
+"BOTW, temple and tower",150,2251066,0,10733,871,3,0,0,0,0,0
+"BOTW, temple and tower",151,2266068,0,11426,2915,3,0,0,0,0,0
+"BOTW, temple and tower",152,2281077,0,10815,4568,2,0,0,0,0,0
+"BOTW, temple and tower",153,2296087,0,11056,2349,2,0,0,0,0,0
+"BOTW, temple and tower",154,2311088,0,11255,3103,2,0,0,0,0,0
+"BOTW, temple and tower",155,2326088,0,11427,1978,2,0,0,0,0,0
+"BOTW, temple and tower",156,2341091,0,11012,3554,2,0,0,0,0,0
+"BOTW, temple and tower",157,2356098,0,11532,1170,2,0,0,0,0,0
+"BOTW, temple and tower",158,2371106,0,11614,7547,2,0,0,0,0,0
+"BOTW, temple and tower",159,2386107,0,11217,1719,2,0,0,0,0,0
+"BOTW, temple and tower",160,2401107,0,10986,2291,2,0,0,0,0,0
+"BOTW, temple and tower",161,2416111,0,11325,1423,2,0,0,0,0,0
+"BOTW, temple and tower",162,2431123,0,10906,2599,2,0,0,0,0,0
+"BOTW, temple and tower",163,2446134,0,10040,5337,2,0,0,0,0,0
+"BOTW, lift and field",1,15007,0,506,745,3,0,0,0,0,0
+"BOTW, lift and field",2,30017,0,1072,580,4,0,0,0,0,0
+"BOTW, lift and field",3,45030,0,2928,899,3,0,0,0,0,0
+"BOTW, lift and field",4,60042,0,3612,1033,4,0,0,0,0,0
+"BOTW, lift and field",5,75051,0,2344,1792,4,0,0,0,0,0
+"BOTW, lift and field",6,90051,0,11480,2252,4,0,0,0,0,0
+"BOTW, lift and field",7,105052,0,13235,5540,3,0,0,0,0,0
+"BOTW, lift and field",8,120054,0,12724,2775,3,0,0,0,0,0
+"BOTW, lift and field",9,135064,0,13346,3462,2,0,0,0,0,0
+"BOTW, lift and field",10,150064,0,14173,5517,2,0,0,0,0,0
+"BOTW, lift and field",11,165064,0,14264,5027,2,0,0,0,0,0
+"BOTW, shoreline",1,15016,0,654,1505,3,0,0,0,0,0
+"BOTW, shoreline",2,30027,0,1153,799,4,0,0,0,0,0
+"BOTW, shoreline",3,45038,0,3235,1304,4,0,0,0,0,0
+"BOTW, shoreline",4,60043,0,2340,1088,4,0,0,0,0,0
+"BOTW, shoreline",5,75043,0,10840,2666,5,0,0,0,0,0
+"BOTW, shoreline",6,90047,0,11593,956,3,0,0,0,0,0
+"BOTW, shoreline",7,105058,0,12404,3067,3,0,0,0,0,0
+"BOTW, shoreline",8,120058,0,9200,1409,3,0,0,0,0,0
+"BOTW, shoreline",9,135058,0,11980,948,3,0,0,0,0,0
+"BOTW, shoreline",10,150059,0,12495,4449,3,0,0,0,0,0
+"BOTW, shoreline",11,165072,0,13141,2791,3,0,0,0,0,0
+"BOTW, shoreline",12,180083,0,13002,3337,2,0,0,0,0,0
+"BOTW, shoreline",13,195084,0,13151,9653,2,0,0,0,0,0
+"BOTW, shoreline",14,210089,0,12924,1593,2,0,0,0,0,0
+"BOTW, shoreline",15,225101,0,12188,4322,2,0,0,0,0,0
+"BOTW, shoreline",16,240112,0,12676,4944,2,0,0,0,0,0
+"BOTW, shoreline",17,255114,0,12790,5529,3,0,0,0,0,0
+"BOTW, shoreline",18,270115,0,11897,2597,3,0,0,0,0,0
+"BOTW, shoreline",19,285115,0,11243,2952,2,0,0,0,0,0
+"BOTW, shoreline",20,300120,0,12889,3939,3,0,0,0,0,0
+"BOTW, shoreline",21,315128,0,12237,4361,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, demo 1",1,33624,0,2,309,1,0,0,0,0,0
+"Mario Kart 8 Deluxe, demo 1",2,48628,0,1554,642,5,0,0,0,0,0
+"Mario Kart 8 Deluxe, demo 1",3,63628,0,1799,753,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, demo 1",4,78631,0,2816,1363,5,0,0,0,0,0
+"Mario Kart 8 Deluxe, demo 1",5,93633,0,6206,3036,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, demo 1",6,108633,0,5401,3638,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, demo 1",7,123635,0,1804,706,4,0,0,0,0,0
+"Mario Kart 8 Deluxe, demo 1",8,138640,0,1799,758,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, demo 2",1,15012,0,1475,640,4,0,0,0,0,0
+"Mario Kart 8 Deluxe, demo 2",2,30024,0,1800,481,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, demo 2",3,45024,0,3185,1932,5,0,0,0,0,0
+"Mario Kart 8 Deluxe, demo 2",4,60035,0,5390,2996,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, demo 2",5,75035,0,5469,1422,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, demo 2",6,90038,0,1804,5346,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, demo 2",7,105044,0,1799,709,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 1",1,15005,0,952,559,4,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 1",2,30007,0,2412,658,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 1",3,45018,0,2538,691,3,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 1",4,60027,0,2214,993,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 1",5,75028,0,2713,1791,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 1",6,90031,0,3392,1472,5,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 1",7,105032,0,6444,3558,3,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 1",8,120036,0,4103,2362,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 1",9,135037,0,4542,2775,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 1",10,150044,0,4037,1472,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 2",1,15000,0,1207,648,4,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 2",2,30000,0,2566,665,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 2",3,45003,0,2538,563,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 2",4,60014,0,2231,601,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 2",5,75017,0,2544,747,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 2",6,90018,0,4610,711,4,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 2",7,105021,0,5784,1482,3,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 2",8,120022,0,3861,5240,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 2",9,135030,0,4430,1508,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 2",10,150034,0,4064,3073,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 3",1,15004,0,936,726,4,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 3",2,30006,0,2438,696,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 3",3,45014,0,2536,562,3,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 3",4,60015,0,2227,1024,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 3",5,75017,0,2672,806,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 3",6,90022,0,4263,2964,5,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 3",7,105023,0,6125,2049,3,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 3",8,120024,0,3800,1827,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 3",9,135035,0,4829,4081,2,0,0,0,0,0
+"Mario Kart 8 Deluxe, Sky-High Sundae 3",10,150035,0,3815,1881,2,0,0,0,0,0
+"Super Mario Odyssey, Sand Kingdom",1,22558,0,2,305,1,0,0,0,0,0
+"Super Mario Odyssey, Sand Kingdom",2,37565,0,1839,985,4,0,0,0,0,0
+"Super Mario Odyssey, Sand Kingdom",3,52572,0,3633,3041,4,0,0,0,0,0
+"Super Mario Odyssey, Sand Kingdom",4,67573,0,10353,1398,3,0,0,0,0,0
+"Super Mario Odyssey, Sand Kingdom",5,82579,0,11319,1154,2,0,0,0,0,0
+"Super Mario Odyssey, Sand Kingdom",6,97579,0,11285,695,2,0,0,0,0,0
+"Super Mario Odyssey, Sand Kingdom",7,112585,0,10844,883,2,0,0,0,0,0
+"Super Mario Odyssey, Sand Kingdom",8,127596,0,10800,742,2,0,0,0,0,0
+"Super Mario Odyssey, Sand Kingdom",9,142606,0,10800,1887,2,0,0,0,0,0
+"Link’s Awakening, town",1,15000,0,696,968,2,0,0,0,0,0
+"Link’s Awakening, town",2,30012,0,1806,3314,3,0,0,0,0,0
+"Link’s Awakening, town",3,45021,0,2276,994,4,0,0,0,0,0
+"Link’s Awakening, town",4,60026,0,3819,2250,3,0,0,0,0,0
+"Link’s Awakening, town",5,75034,0,3573,1847,2,0,0,0,0,0
+"Link’s Awakening, town",6,90038,0,3632,2275,3,0,0,0,0,0
+"Super Mario Bros. Wonder, course",1,16350,0,2,305,1,0,0,0,0,0
+"Super Mario Bros. Wonder, course",2,31359,0,1939,1853,4,0,0,0,0,0
+"Super Mario Bros. Wonder, course",3,46365,0,3266,1544,4,0,0,0,0,0
+"Super Mario Bros. Wonder, course",4,61366,0,3749,1723,4,0,0,0,0,0
+"Super Mario Bros. Wonder, course",5,76379,0,5246,1084,3,0,0,0,0,0
+"Super Mario Bros. Wonder, course",6,91380,0,4499,844,2,0,0,0,0,0
+"Super Mario Bros. Wonder, course",7,106392,0,4588,3856,3,0,0,0,0,0

@@ -1,0 +1,245 @@
+From: Turnip Duo
+Subject: vk: wake WAIT_ANY on the selected emulated timelines
+
+A nonzero ANY wait in the common fallback repeatedly probes each
+unpublished timeline with a zero timeout. With immediate polls the
+waiting thread can occupy a CPU core until submission. Keep one-shot
+polls, ALL and single waits unchanged. Wait on a per-call futex before
+publication and on the native binary syncs once all points exist.
+Mixed sets keep a bounded recheck for GPU retirement. No device-wide
+lock or waiter list. Use Mesa's original fallback on other platforms.
+
+Generated-by: LLM
+---
+diff --git a/src/vulkan/runtime/vk_sync_timeline.h b/src/vulkan/runtime/vk_sync_timeline.h
+--- a/src/vulkan/runtime/vk_sync_timeline.h
++++ b/src/vulkan/runtime/vk_sync_timeline.h
+@@ -71,6 +71,7 @@
+ 
+    uint32_t refcount;
+ 
++   struct list_head observers;
+    struct list_head pending_points;
+    struct list_head free_points;
+ };
+diff --git a/src/vulkan/runtime/vk_sync_timeline.c b/src/vulkan/runtime/vk_sync_timeline.c
+--- a/src/vulkan/runtime/vk_sync_timeline.c
++++ b/src/vulkan/runtime/vk_sync_timeline.c
+@@ -25,6 +25,9 @@
+ 
+ #include <inttypes.h>
+ 
++#include <errno.h>
++#include "util/futex.h"
++#include "util/stack_array.h"
+ #include "util/os_time.h"
+ #include "util/timespec.h"
+ 
+@@ -124,6 +127,7 @@
+    }
+ 
+    state->highest_past = state->highest_pending = initial_value;
++   list_inithead(&state->observers);
+    list_inithead(&state->pending_points);
+    list_inithead(&state->free_points);
+ 
+@@ -374,6 +378,29 @@
+    return VK_SUCCESS;
+ }
+ 
++#if defined(__linux__) && UTIL_FUTEX_SUPPORTED
++/* Each positive WAIT_ANY owns its word. Registration, notification and
++ * removal all hold this timeline's mutex. A producer can race a different
++ * timeline's producer, but never the removal of its own list entry.
++ */
++struct timeline_observer {
++   struct list_head link;
++   struct vk_sync_timeline_state *state;
++   uint64_t value;
++   uint32_t *ready;
++};
++
++static void
++timeline_notify_any_locked(struct vk_sync_timeline_state *state)
++{
++   list_for_each_entry(struct timeline_observer, obs, &state->observers, link) {
++      if (state->highest_pending >= obs->value &&
++          p_atomic_cmpxchg(obs->ready, 0, 1) == 0)
++         futex_wake(obs->ready, 1);
++   }
++}
++#endif
++
+ VkResult
+ vk_sync_timeline_point_install(struct vk_device *device,
+                                struct vk_sync_timeline_point *point)
+@@ -392,6 +419,10 @@
+    point->pending = true;
+    list_addtail(&point->link, &state->pending_points);
+ 
++#if defined(__linux__) && UTIL_FUTEX_SUPPORTED
++   if (unlikely(!list_is_empty(&state->observers)))
++      timeline_notify_any_locked(state);
++#endif
+    int ret = u_cnd_monotonic_broadcast(&state->cond);
+ 
+    mtx_unlock(&state->mutex);
+@@ -460,6 +491,10 @@
+    assert(state->highest_pending == state->highest_past);
+    state->highest_pending = state->highest_past = value;
+ 
++#if defined(__linux__) && UTIL_FUTEX_SUPPORTED
++   if (unlikely(!list_is_empty(&state->observers)))
++      timeline_notify_any_locked(state);
++#endif
+    int ret = u_cnd_monotonic_broadcast(&state->cond);
+    if (ret == thrd_error)
+       return vk_errorf(device, VK_ERROR_UNKNOWN, "cnd_broadcast failed");
+@@ -591,6 +626,137 @@
+    return result;
+ }
+ 
++#if defined(__linux__) && UTIL_FUTEX_SUPPORTED
++/* Park positive WAIT_ANY calls after one unsuccessful poll. An unpublished
++ * point has no kernel fence yet. Insert its observer while the state mutex
++ * still protects the failed lookup, so a signal cannot escape registration.
++ * Hold no state lock during another lookup or a blocking wait.
++ */
++static VkResult
++timeline_wait_any_blocking(struct vk_device *device,
++                           uint32_t count,
++                           const struct vk_sync_wait *waits,
++                           enum vk_sync_wait_flags flags,
++                           uint64_t deadline)
++{
++   STACK_ARRAY(struct timeline_observer, observers, count);
++   STACK_ARRAY(struct vk_sync_wait, submitted, count);
++   VkResult result = VK_ERROR_OUT_OF_HOST_MEMORY;
++   if (unlikely(!observers || !submitted))
++      goto out;
++
++   for (;;) {
++      uint32_t ready = 0, n_obs = 0, n_sub = 0;
++      bool retry = false;
++      result = VK_TIMEOUT;
++
++      for (uint32_t i = 0; i < count; ++i) {
++         struct vk_sync_timeline_state *state =
++            to_vk_sync_timeline_state(waits[i].sync);
++         const uint64_t value = waits[i].wait_value;
++         mtx_lock(&state->mutex);
++         if (state->highest_pending < value) {
++            struct timeline_observer *obs = &observers[n_obs++];
++            obs->state = state;
++            obs->value = value;
++            obs->ready = &ready;
++            list_add(&obs->link, &state->observers);
++         } else if ((flags & VK_SYNC_WAIT_PENDING) || state->highest_past >= value) {
++            result = VK_SUCCESS;
++         } else {
++            struct vk_sync_timeline_point *point = NULL;
++            result = vk_sync_timeline_get_point_locked(device, state, value, &point);
++            if (result == VK_SUCCESS && point) {
++               submitted[n_sub++] = (struct vk_sync_wait) {
++                  .sync = &point->sync,
++                  .stage_mask = waits[i].stage_mask,
++                  .wait_value = 0,
++               };
++               result = VK_TIMEOUT;
++            }
++         }
++         mtx_unlock(&state->mutex);
++         if (result != VK_TIMEOUT)
++            break;
++      }
++
++      if (result == VK_TIMEOUT && vk_device_is_lost(device))
++         result = VK_ERROR_DEVICE_LOST;
++
++      /* With every point published, let the backend wait on the whole
++       * disjunction. In a mixed set a host signal can satisfy the wait
++       * first, so only poll the published subset.
++       */
++      if (result == VK_TIMEOUT && n_sub)
++         result = vk_sync_wait_many(device, n_sub, submitted,
++                                    VK_SYNC_WAIT_ANY, n_obs ? 0 : deadline);
++
++      if (result == VK_TIMEOUT && n_obs) {
++         const uint64_t now = os_time_get_nano();
++         if (now < deadline) {
++            /* Pending GPU points have no CPU callback on retirement.
++             * Recheck mixed sets after 50 us. For host-only waits the
++             * one-second tick is solely for detecting device loss.
++             */
++            const uint64_t slice = n_sub ? 50000 : 1000000000;
++            struct timespec until;
++            timespec_from_nsec(&until, MIN2(deadline, now + slice));
++            int ret = futex_wait(&ready, 0, &until);
++            if (ret == 0 || errno == EAGAIN || errno == EINTR || errno == ETIMEDOUT)
++               retry = true;
++            else
++               result = vk_errorf(device, VK_ERROR_UNKNOWN, "futex_wait failed");
++         }
++      }
++
++      /* The stack word stays live until every publisher has released its
++       * state mutex. Duplicate handles are separate entries on one list.
++       */
++      for (uint32_t i = 0; i < n_obs; ++i) {
++         struct timeline_observer *obs = &observers[i];
++         mtx_lock(&obs->state->mutex);
++         list_del(&obs->link);
++         mtx_unlock(&obs->state->mutex);
++      }
++      for (uint32_t i = 0; i < n_sub; ++i) {
++         struct vk_sync_timeline_point *point =
++            container_of(submitted[i].sync, struct vk_sync_timeline_point, sync);
++         vk_sync_timeline_point_unref(device, point);
++      }
++      if (!retry)
++         break;
++   }
++
++out:
++   STACK_ARRAY_FINISH(submitted);
++   STACK_ARRAY_FINISH(observers);
++   return result;
++}
++
++static VkResult
++vk_sync_timeline_wait_many(struct vk_device *device,
++                           uint32_t count,
++                           const struct vk_sync_wait *waits,
++                           enum vk_sync_wait_flags flags,
++                           uint64_t deadline)
++{
++   const bool any = flags & VK_SYNC_WAIT_ANY;
++   for (uint32_t i = 0; i < count; ++i) {
++      VkResult result = vk_sync_timeline_wait(device, waits[i].sync,
++                                              waits[i].wait_value,
++                                              flags & ~VK_SYNC_WAIT_ANY,
++                                              any ? 0 : deadline);
++      if (result != (any ? VK_TIMEOUT : VK_SUCCESS))
++         return result;
++   }
++   if (!any)
++      return VK_SUCCESS;
++   if (!deadline || os_time_get_nano() >= deadline)
++      return VK_TIMEOUT;
++   return timeline_wait_any_blocking(device, count, waits, flags, deadline);
++}
++#endif
++
+ struct vk_sync_timeline_type
+ vk_sync_timeline_get_type(const struct vk_sync_type *point_sync_type)
+ {
+@@ -608,6 +774,9 @@
+          .signal = vk_sync_timeline_signal,
+          .get_value = vk_sync_timeline_get_value,
+          .wait = vk_sync_timeline_wait,
++#if defined(__linux__) && UTIL_FUTEX_SUPPORTED
++         .wait_many = vk_sync_timeline_wait_many,
++#endif
+       },
+       .point_sync_type = point_sync_type,
+    };

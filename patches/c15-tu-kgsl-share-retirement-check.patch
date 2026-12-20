@@ -1,0 +1,59 @@
+From: Turnip Duo
+Subject: tu/kgsl: share a retirement check across waits on one queue
+
+Use the existing wrap-aware timestamp helpers. Wait for the newest point
+for ALL, the earliest for ANY. Keep the original absolute timeout and
+device-lost wakeup. Mixed states fall back to the full implementation.
+
+Generated-by: LLM
+---
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -1969,6 +1969,46 @@
+                        uint64_t abs_timeout_ns)
+ {
+    struct tu_device *device = container_of(_device, struct tu_device, vk);
++
++   /* One in-order KGSL context has a single retirement timeline. Acquire
++    * the state before reading a published payload. Signaled entries need
++    * no syscall. Never compare timestamps across queues or collapse an
++    * unpublished point, a sync file or a wait for submission itself.
++    */
++   if (wait_count > 1 && !(wait_flags & VK_SYNC_WAIT_PENDING)) {
++      const bool any = wait_flags & VK_SYNC_WAIT_ANY;
++      struct tu_queue *queue = NULL;
++      uint32_t target = 0;
++      bool simple = true;
++      for (uint32_t i = 0; i < wait_count; i++) {
++         const struct kgsl_syncobj *s =
++            &container_of(waits[i].sync, struct vk_kgsl_syncobj, vk)->syncobj;
++         const int state = p_atomic_read(&s->state);
++         if (state == KGSL_SYNCOBJ_STATE_SIGNALED) {
++            if (any)
++               return VK_SUCCESS;
++            continue;
++         }
++         if (state != KGSL_SYNCOBJ_STATE_TS || (queue && queue != s->queue)) {
++            simple = false;
++            break;
++         }
++         if (queue) {
++            target = any ? min_ts(target, s->timestamp)
++                         : max_ts(target, s->timestamp);
++         } else {
++            queue = s->queue;
++            target = s->timestamp;
++         }
++      }
++      if (simple) {
++         if (!queue)
++            return VK_SUCCESS;
++         return kgsl_wake_on_device_lost(
++            device, wait_timestamp_safe(device, queue->msm_queue_id,
++                                        target, abs_timeout_ns));
++      }
++   }
+ 
+    STACK_ARRAY(struct kgsl_syncobj *, syncobjs, wait_count);
+    if (unlikely(!syncobjs))

@@ -1,0 +1,747 @@
+From: Turnip Duo
+Subject: tu/kgsl: retain queue history and report slow or failed waits in the game log
+
+Keep a bounded history of accepted KGSL GPU commands on the device.
+Peanuts Native captures its own stderr in the run log. Give its users
+numeric progress markers and wait reports without saving new files.
+No changes to wait semantics, GPU reset handling or kernel snapshot flags.
+TU_DUO_LOG=0 disables logging. Level 1 omits all command stream markers.
+Level 2 adds CP progress writes. See the diagnostic guide for limitations.
+---
+diff --git a/src/freedreno/vulkan/meson.build b/src/freedreno/vulkan/meson.build
+--- a/src/freedreno/vulkan/meson.build
++++ b/src/freedreno/vulkan/meson.build
+@@ -129,7 +129,7 @@
+ 
+ if freedreno_kmds.contains('kgsl')
+   tu_flags += '-DTU_HAS_KGSL'
+-  libtu_files += files('tu_knl_kgsl.cc')
++  libtu_files += files('tu_knl_kgsl.cc', 'tu_duo_log.cc')
+ endif
+ 
+ if freedreno_kmds.contains('msm')
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -25,6 +25,7 @@
+ #include "tu_autotune.h"
+ #include "tu_cs.h"
+ #include "tu_drirc.h"
++#include "tu_duo_log.h"
+ #include "tu_pass.h"
+ #include "tu_perfetto.h"
+ #include "tu_queue.h"
+@@ -305,6 +306,9 @@
+    uint64_t preemption_latency_cmp_scratch;
+    uint64_t zero_64b;
+ 
++#ifdef TU_HAS_KGSL
++   alignas(64) volatile uint32_t duo_progress[16];
++#endif
+    struct bcolor_entry bcolor_builtin[TU_BORDER_COLOR_BUILTIN];
+    struct bcolor_entry bcolor[];
+ };
+@@ -568,6 +572,9 @@
+ 
+    /* Monotonically increasing counter assigned to each tu_image at creation. */
+    uint64_t next_image_id;
++#ifdef TU_HAS_KGSL
++   struct tu_duo_log duo;
++#endif
+ };
+ VK_DEFINE_HANDLE_CASTS(tu_device, vk.base, VkDevice, VK_OBJECT_TYPE_DEVICE)
+ 
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3267,6 +3267,10 @@
+    }
+ 
+    global = static_cast<struct tu6_global *>(device->global_bo->map);
++#ifdef TU_HAS_KGSL
++   for (auto &word : global->duo_progress)
++      word = 0;
++#endif
+    device->global_bo_map = global;
+    tu_init_clear_blit_shaders(device);
+ 
+@@ -3609,6 +3613,10 @@
+       }
+    }
+ 
++#ifdef TU_HAS_KGSL
++   tu_duo_finish(device);
++#endif
++
+    if (device->compile_queue) {
+       util_queue_destroy(device->compile_queue);
+       free(device->compile_queue);
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -727,6 +727,9 @@
+    uint32_t total_dispatches;
+ 
+    unsigned tile_render_pass_count;
++#ifdef TU_HAS_KGSL
++   struct tu_duo_passes duo;
++#endif
+    bool renderpass_cb_disabled;
+    bool emitted_init_hw;
+ };
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -3817,6 +3817,62 @@
+    return true;
+ }
+ 
++/* Record a pass once when emitting its primary CS. These optional CP
++ * writes do not signal completion or insert a wait in the command stream.
++ */
++static inline void
++duo_progress(struct tu_cmd_buffer *cmd, uint32_t phase, bool begin = false)
++{
++#ifdef TU_HAS_KGSL
++   auto &log = cmd->device->duo;
++   if (log.level < 2)
++      return;
++
++   auto &s = cmd->state;
++   auto &cs = cmd->cs;
++   auto &p = s.duo;
++   tu_cs_emit_pkt7(&cs, CP_MEM_WRITE, begin ? 13 : 4);
++   tu_cs_emit_qw(&cs, global_iova(cmd, duo_progress));
++   tu_cs_emit(&cs, phase);
++   if (!begin) {
++      tu_cs_emit(&cs, p.last);
++      return;
++   }
++
++   const auto &sp = s.pass->subpasses[0];
++   const uint32_t flags =
++      (unsigned)s.lrz.valid | ((unsigned)!!s.lrz.image_view << 1) |
++      ((unsigned)s.rp.disable_gmem << 2) |
++      ((unsigned)sp.feedback_loop_color << 3) |
++      ((unsigned)sp.feedback_loop_ds << 4) |
++      ((unsigned)sp.feedback_invalidate << 5) |
++      ((unsigned)s.rp.has_zpass_done_sample_count_write_in_rp << 6) |
++      ((unsigned)s.rp.has_tess << 7) |
++      ((unsigned)!!s.rp.lrz_write_disable_reason << 8) |
++      ((unsigned)!!s.rp.force_render_mode_reason << 9) |
++      ((unsigned)s.rp.sysmem_single_prim_mode << 10);
++   p.last = p_atomic_inc_return(&log.pass);
++   if (!p.first)
++      p.first = p.last;
++   p.sysmem += phase == 0x20;
++   p.gmem += phase == 0x10;
++   p.draws += s.rp.drawcall_count;
++   p.queries += s.rp.occlusion_query_count_in_rp;
++   p.barriers += s.rp.in_rp_barrier_count;
++   p.flags |= flags;
++   tu_cs_emit(&cs, p.last);
++   tu_cs_emit(&cs, s.render_areas[0].extent.width);
++   tu_cs_emit(&cs, s.render_areas[0].extent.height);
++   tu_cs_emit(&cs, s.rp.drawcall_count);
++   tu_cs_emit(&cs, s.pass->attachment_count);
++   tu_cs_emit(&cs, flags);
++   tu_cs_emit(&cs, s.rp.occlusion_query_count_in_rp);
++   tu_cs_emit(&cs, s.rp.in_rp_barrier_count);
++   tu_cs_emit(&cs, s.rp.drawcall_bandwidth_per_sample_sum);
++   tu_cs_emit(&cs, p.last);
++#endif
++}
++
+ template <chip CHIP>
+ static void
+ tu6_tile_render_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+@@ -3898,6 +3954,7 @@
+ 
+       tu6_emit_render_cntl<CHIP>(cmd, cmd->state.subpass, cs, true);
+ 
++      duo_progress(cmd, 0x11);
+       tu6_emit_binning_pass<CHIP>(cmd, cs, fdm_offsets, use_cb, rp_ctx);
+ 
+       /* Enable early return from CP_INDIRECT_BUFFER once the visibility stream
+@@ -4017,6 +4074,7 @@
+                 const struct tu_vsc_config *vsc)
+ {
+    uint32_t tile_idx = (tile->pos.y * vsc->tile_count.width) + tile->pos.x;
++   duo_progress(cmd, 0x10000 | tile_idx);
+    tu6_emit_tile_select<CHIP>(cmd, &cmd->cs, tile, fdm_offsets);
+    tu_lrz_before_tile<CHIP>(cmd, &cmd->cs);
+ 
+@@ -4030,9 +4088,11 @@
+    if (cmd->state.prim_generated_query_running_before_rp)
+       tu_emit_event_write<CHIP>(cmd, cs, FD_STOP_PRIMITIVE_CTRS);
+ 
++   duo_progress(cmd, 0x20000 | tile_idx);
+    tu_occlusion_query_draws_begin<CHIP>(cmd, cs);
+    tu_cs_emit_call(cs, &cmd->draw_cs);
+    tu_occlusion_query_draws_end<CHIP>(cmd, cs);
++   duo_progress(cmd, 0x30000 | tile_idx);
+ 
+    if (cmd->state.prim_generated_query_running_before_rp)
+       tu_emit_event_write<CHIP>(cmd, cs, FD_START_PRIMITIVE_CTRS);
+@@ -4274,7 +4334,9 @@
+    tu6_emit_tile_store_cs<CHIP>(cmd, &cmd->tile_store_cs);
+    tu_cs_end(&cmd->tile_store_cs);
+ 
++   duo_progress(cmd, 0x10, true);
+    tu6_tile_render_begin<CHIP>(cmd, &cmd->cs, rp_ctx, fdm_offsets);
++   duo_progress(cmd, 0x12);
+ 
+ #ifdef HAVE_PERFETTO
+    const unsigned views = tu_fdm_num_layers(cmd);
+@@ -4342,7 +4404,9 @@
+       }
+    }
+ 
++   duo_progress(cmd, 0x13);
+    tu6_tile_render_end<CHIP>(cmd, &cmd->cs, rp_ctx);
++   duo_progress(cmd, 0x14);
+ 
+    /* Outside of renderpasses we assume all draw states are disabled. We do
+     * this outside the draw CS for the normal case where 3d gmem stores aren't
+@@ -4391,7 +4455,9 @@
+ 
+    tu_trace_start_render_pass(cmd);
+ 
++   duo_progress(cmd, 0x20, true);
+    tu6_sysmem_render_begin<CHIP>(cmd, &cmd->cs, rp_ctx);
++   duo_progress(cmd, 0x21);
+ 
+    trace_start_draw_ib_sysmem(&cmd->trace, &cmd->cs, cmd);
+ 
+@@ -4401,7 +4467,9 @@
+ 
+    trace_end_draw_ib_sysmem(&cmd->trace, &cmd->cs);
+ 
++   duo_progress(cmd, 0x22);
+    tu6_sysmem_render_end<CHIP>(cmd, &cmd->cs, rp_ctx);
++   duo_progress(cmd, 0x23);
+ 
+    /* Outside of renderpasses we assume all draw states are disabled. */
+    tu_disable_draw_states(cmd, &cmd->cs);
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -143,6 +143,7 @@
+    }
+ 
+    queue->msm_queue_id = req.drawctxt_id;
++   tu_duo_queue(dev, req.drawctxt_id, req.flags, is_nxnative);
+ 
+    if (has_pwr_ctxt && (apply_gpu_pwr_max || apply_l3_pwr_max)) {
+       struct kgsl_device_constraint_pwrlevel pwr = {
+@@ -649,6 +650,7 @@
+          ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUOBJ_ALLOC, &req);
+       }
+       if (ret) {
++         tu_duo_note(dev, "GPUOBJ_ALLOC", 0, size, VK_ERROR_OUT_OF_DEVICE_MEMORY, errno, 0);
+          return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY, "GPUOBJ_ALLOC failed (%s)", strerror(errno));
+       }
+ 
+@@ -682,6 +684,7 @@
+          ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUMEM_ALLOC_ID, &req);
+       }
+       if (ret) {
++         tu_duo_note(dev, "GPUMEM_ALLOC_ID", 0, size, VK_ERROR_OUT_OF_DEVICE_MEMORY, errno, 0);
+          return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY, "GPUMEM_ALLOC_ID failed (%s)", strerror(errno));
+       }
+ 
+@@ -914,8 +917,11 @@
+                  bo->shared_fd, 0);
+    }
+ 
+-   if (map == MAP_FAILED)
++   if (map == MAP_FAILED) {
++      tu_duo_note(dev, placed_addr ? "map-placed" : "map", 0, bo->size,
++                  VK_ERROR_MEMORY_MAP_FAILED, errno, 0);
+       return vk_error(dev, VK_ERROR_MEMORY_MAP_FAILED);
++   }
+ 
+    bo->map = map;
+    bo->kgsl_was_mapped = true;
+@@ -1272,6 +1278,7 @@
+    else if (error == EMFILE || error == ENFILE)
+       result = VK_ERROR_TOO_MANY_OBJECTS;
+ 
++   tu_duo_note(device, "sync", 0, 0, result, error, 0);
+    return vk_errorf(device, result, "KGSL %s failed: %s", operation, strerror(error));
+ }
+ 
+@@ -1392,7 +1399,10 @@
+    /* - EPROTO - Device faulted since the last check;
+     * - ENOENT - Context has been detached.
+     */
+-   if (error == EDEADLK || error == EPROTO || error == ENOENT)
++   const bool lost = error == EDEADLK || error == EPROTO || error == ENOENT;
++   tu_duo_incident(device, "timestamp", context_id, timestamp,
++                   lost ? VK_ERROR_DEVICE_LOST : VK_ERROR_UNKNOWN, error, 0);
++   if (lost)
+       return vk_device_set_lost(&device->vk, "KGSL timestamp %s failed: context %u, timestamp %u, errno %d (%s)",
+                                 operation, context_id, timestamp, error, strerror(error));
+ 
+@@ -1450,6 +1460,9 @@
+          return VK_SUCCESS;
+ 
+       const int error = errno;
++      if (error == ETIMEDOUT && timeout_ms >= 200)
++         tu_duo_note(device, "kgsl-wait", context_id, timestamp,
++                     VK_TIMEOUT, error, (uint64_t)timeout_ms * 1000);
+       if (error != EINTR && error != EAGAIN)
+          return kgsl_timestamp_error(device, context_id, timestamp, "wait", error);
+    }
+@@ -2492,6 +2505,7 @@
+             req.numobjs = 1;
+          }
+ 
++         const uint64_t start = queue->device->duo.level ? os_time_get_nano() : 0;
+          ret = safe_ioctl(queue->device->physical_device->local_fd,
+                           IOCTL_KGSL_GPU_COMMAND, &req);
+ 
+@@ -2502,11 +2516,17 @@
+          if (ret) {
+             if (owns_wait_sync)
+                kgsl_syncobj_destroy(&wait_sync);
++            tu_duo_incident(queue->device, "submit", req.context_id, chunk_cmds,
++                            VK_ERROR_DEVICE_LOST, error,
++                            start ? (os_time_get_nano() - start) / 1000 : 0);
+             result = vk_device_set_lost(&queue->device->vk,
+                                         "submit failed: %s\n", strerror(error));
+             goto fail_submit;
+          }
+          timestamp = req.timestamp;
++         if (start)
++            tu_duo_submit_done(queue, start, timestamp, chunk_cmds, offset,
++                               req.numsyncs, wait_count, signal_count);
+          offset = next_end;
+       }
+    } else {
+@@ -2543,6 +2563,8 @@
+             const int error = errno;
+             if (owns_wait_sync)
+                kgsl_syncobj_destroy(&wait_sync);
++            tu_duo_incident(queue->device, "bind", req.context_id, i,
++                            VK_ERROR_DEVICE_LOST, error, 0);
+             result = vk_device_set_lost(&queue->device->vk, "bind submit failed: %s\n", strerror(error));
+             goto fail_submit;
+          }
+@@ -2771,6 +2793,8 @@
+          VkResult status = get_kgsl_prop(device->fd, KGSL_PROP_GPU_RESET_STAT,
+                                        &value, sizeof(value));
+          if (status != VK_SUCCESS) {
++            tu_duo_incident(device, "reset-read", device->queues[i][q].msm_queue_id,
++                            0, status, 0, 0);
+             return kgsl_wake_on_device_lost(
+                device, vk_device_set_lost(&device->vk,
+                                           "Failed to get GPU reset status"));
+@@ -2778,6 +2802,8 @@
+ 
+          if (value != KGSL_CTX_STAT_NO_ERROR &&
+             value != KGSL_CTX_STAT_INNOCENT_CONTEXT_RESET_EXT) {
++            tu_duo_incident(device, "gpu-reset", device->queues[i][q].msm_queue_id,
++                            value, VK_ERROR_DEVICE_LOST, 0, 0);
+             return kgsl_wake_on_device_lost(
+                device, vk_device_set_lost(&device->vk, "GPU faulted or hung"));
+          }
+diff --git a/src/freedreno/vulkan/tu_queue.cc b/src/freedreno/vulkan/tu_queue.cc
+--- a/src/freedreno/vulkan/tu_queue.cc
++++ b/src/freedreno/vulkan/tu_queue.cc
+@@ -427,6 +427,9 @@
+       }
+    }
+ 
++#ifdef TU_HAS_KGSL
++   device->duo.current = {};
++#endif
+    VkResult result =
+       tu_queue_submit(queue, submit, vk_submit->waits, vk_submit->wait_count,
+                       vk_submit->signals, vk_submit->signal_count,
+@@ -611,6 +614,26 @@
+    }
+ #endif
+ 
++#ifdef TU_HAS_KGSL
++   if (device->duo.level == 2) {
++      auto &d = device->duo.current;
++      d = {};
++      for (uint32_t i = 0; i < cmdbuf_count; i++) {
++         const auto &p = cmd_buffers[i]->state.duo;
++         if (!p.first)
++            continue;
++         if (!d.first)
++            d.first = p.first;
++         d.last = p.last;
++         d.draws += p.draws;
++         d.sysmem += p.sysmem;
++         d.gmem += p.gmem;
++         d.queries += p.queries;
++         d.barriers += p.barriers;
++         d.flags |= p.flags;
++      }
++   }
++#endif
+    result =
+       tu_queue_submit(queue, submit, vk_submit->waits, vk_submit->wait_count,
+                       vk_submit->signals, vk_submit->signal_count,
+diff --git a/src/freedreno/vulkan/tu_duo_log.h b/src/freedreno/vulkan/tu_duo_log.h
+new file mode 100644
+--- /dev/null
++++ b/src/freedreno/vulkan/tu_duo_log.h
+@@ -0,0 +1,53 @@
++/*
++ * SPDX-License-Identifier: MIT
++ *
++ * Retroid Pocket Duo. Numeric, bounded diagnostics for the KGSL backend.
++ */
++#ifndef TU_DUO_LOG_H
++#define TU_DUO_LOG_H
++#include <stdint.h>
++
++struct tu_device;
++struct tu_queue;
++
++struct tu_duo_passes {
++   uint32_t first, last, sysmem, gmem, draws, queries, barriers, flags;
++};
++
++struct tu_duo_submit {
++   uint64_t ns;
++   struct tu_duo_passes passes;
++   uint32_t seq, ctx, ts, ibs, offset, sync, waits, signals, us;
++};
++
++#define TU_DUO_HISTORY 48
++struct tu_duo_log {
++   /* Configured before the first queue is published. */
++   uint32_t level, started, nxnative, to_file;
++   uint64_t born;
++   /* Recording threads only share the atomic pass number. */
++   uint32_t pass;
++   /* Protected by submit_mutex. */
++   struct tu_duo_passes current;
++   uint64_t next_pulse;
++   uint32_t pulse, skips;
++   /* A separate, non-blocking gate protects the ring. Never take the
++    * driver's submit mutex in a wait or log while holding this gate.
++    */
++   uint32_t busy, head, used;
++   struct tu_duo_submit history[TU_DUO_HISTORY];
++   /* Atomic incident budgets. Hung and lost are separate events. */
++   uint32_t slow, failed, notes;
++};
++
++void tu_duo_queue(struct tu_device *dev, uint32_t ctx, uint32_t flags,
++                  bool nxnative);
++void tu_duo_submit_done(struct tu_queue *queue, uint64_t start, uint32_t ts,
++                       uint32_t ibs, uint32_t offset, uint32_t sync,
++                       uint32_t waits, uint32_t signals);
++void tu_duo_incident(struct tu_device *dev, const char *why, uint32_t ctx,
++                     uint64_t target, int result, int error, uint64_t us);
++void tu_duo_note(struct tu_device *dev, const char *why, uint32_t ctx,
++                 uint64_t value, int result, int error, uint64_t us);
++void tu_duo_finish(struct tu_device *dev);
++#endif
+diff --git a/src/freedreno/vulkan/tu_duo_log.cc b/src/freedreno/vulkan/tu_duo_log.cc
+new file mode 100644
+--- /dev/null
++++ b/src/freedreno/vulkan/tu_duo_log.cc
+@@ -0,0 +1,296 @@
++/*
++ * SPDX-License-Identifier: MIT
++ *
++ * KGSL diagnostic history. No private memory, file names, shader contents,
++ * descriptor values, addresses, application strings or kernel dumps.
++ */
++#include <errno.h>
++#include <fcntl.h>
++#include <inttypes.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <sys/ioctl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#ifdef __ANDROID__
++#include <android/log.h>
++#endif
++
++#define __user
++#include "msm_kgsl.h"
++#include "util/os_time.h"
++#include "util/u_debug.h"
++#include "vk_common_entrypoints.h"
++#include "tu_device.h"
++#include "tu_queue.h"
++
++static constexpr uint64_t slow_ns = 200000000;
++static constexpr uint64_t pulse_ns = 15000000000ull;
++
++/* Never touch app paths or open a log. Peanuts points stderr at its own
++ * append-only run log. One bounded write also works before _exit(). Avoid
++ * stderr locks, pipes, sockets and the Android app's usual /dev/null.
++ */
++static void PRINTFLIKE(3, 4)
++duo_line(tu_device *dev, bool fault, const char *fmt, ...)
++{
++   const int saved = errno;
++   char line[480];
++   auto &log = dev->duo;
++   const uint64_t now = os_time_get_nano();
++   int n = snprintf(line, sizeof(line), "[TurnipDuo] v=15.2.1 t_ms=%" PRIu64 " ",
++                    (now - log.born) / 1000000);
++   if (n > 0 && n < (int)sizeof(line) - 2) {
++      va_list ap;
++      va_start(ap, fmt);
++      const int len = vsnprintf(line + n, sizeof(line) - n - 1, fmt, ap);
++      va_end(ap);
++      if (len >= 0) {
++         n += MIN2(len, (int)sizeof(line) - n - 2);
++         line[n++] = '\n';
++         line[n] = 0;
++         if (log.to_file && write(STDERR_FILENO, line, n) == n) {
++            errno = saved;
++            return;
++         }
++#ifdef __ANDROID__
++         __android_log_write(fault ? ANDROID_LOG_ERROR : ANDROID_LOG_INFO,
++                             "TurnipDuo", line);
++#else
++         (void)fault;
++#endif
++      }
++   }
++   errno = saved;
++}
++
++void
++tu_duo_queue(tu_device *dev, uint32_t ctx, uint32_t flags, bool nxnative)
++{
++   auto &log = dev->duo;
++   if (!log.started) {
++      log.started = 1;
++      log.nxnative = nxnative;
++      const int level = debug_get_num_option("TU_DUO_LOG", nxnative ? 2 : 1);
++      log.level = level >= 0 && level <= 2 ? level : 1;
++      if (!log.level)
++         return;
++
++      log.born = os_time_get_nano();
++      log.next_pulse = log.born + pulse_ns;
++      struct stat st;
++      if (nxnative && fstat(STDERR_FILENO, &st) == 0 && S_ISREG(st.st_mode)) {
++         int f = fcntl(STDERR_FILENO, F_GETFL);
++         log.to_file = f >= 0 && (f & O_APPEND) && (f & O_ACCMODE) != O_RDONLY;
++      }
++   }
++   if (log.level && (nxnative || log.level == 2))
++      duo_line(dev, false, "event=queue schema=1 level=%u ctx=%u flags=0x%x"
++               " nxnative=%u runlog=%u history=%u slow_ms=200",
++               log.level, ctx, flags, log.nxnative, log.to_file, TU_DUO_HISTORY);
++}
++
++static bool
++try_ring(tu_duo_log &log)
++{
++   return __atomic_exchange_n(&log.busy, 1u, __ATOMIC_ACQUIRE) == 0;
++}
++
++static void
++drop_ring(tu_duo_log &log)
++{
++   __atomic_store_n(&log.busy, 0u, __ATOMIC_RELEASE);
++}
++
++/* submit_mutex serializes producers. Readers never wait for the submitter,
++ * and the submitter can drop a sample rather than wait for a reader.
++ */
++void
++tu_duo_submit_done(tu_queue *queue, uint64_t start, uint32_t ts,
++                   uint32_t ibs, uint32_t offset, uint32_t sync,
++                   uint32_t waits, uint32_t signals)
++{
++   tu_device *dev = queue->device;
++   auto &log = dev->duo;
++   const uint64_t now = os_time_get_nano();
++   const uint32_t us = MIN2((now - start) / 1000, (uint64_t)UINT32_MAX);
++   const uint32_t ctx = queue->msm_queue_id;
++   const uint32_t seq = dev->submit_count;
++   if (try_ring(log)) {
++      log.history[log.head] = {now, log.current, seq, ctx, ts, ibs, offset,
++                               sync, waits, signals, us};
++      log.head = (log.head + 1) % TU_DUO_HISTORY;
++      log.used = MIN2(log.used + 1, TU_DUO_HISTORY);
++      drop_ring(log);
++   } else {
++      log.skips++;
++   }
++   if (unlikely(now >= log.next_pulse) && (log.nxnative || log.level == 2)) {
++      log.next_pulse = now + pulse_ns;
++      const auto &p = log.current;
++      duo_line(dev, false, "event=sample ctx=%u submit=%u ts=%u ib=%u us=%u"
++               " pass=%u..%u sys=%u gmem=%u draws=%u oq=%u barriers=%u"
++               " flags=0x%x skipped=%u", ctx, seq, ts, ibs, us, p.first,
++               p.last, p.sysmem, p.gmem, p.draws, p.queries, p.barriers,
++               p.flags, log.skips);
++   }
++   if (unlikely(now - start >= slow_ns))
++      tu_duo_incident(dev, "slow-submit", ctx, ts, VK_SUCCESS, 0, us);
++}
++
++static bool
++take(uint32_t *value, uint32_t limit)
++{
++   uint32_t n = __atomic_load_n(value, __ATOMIC_RELAXED);
++   while (n < limit) {
++      if (__atomic_compare_exchange_n(value, &n, n + 1, false,
++                                      __ATOMIC_RELAXED, __ATOMIC_RELAXED))
++         return true;
++   }
++   return false;
++}
++
++void
++tu_duo_note(tu_device *dev, const char *why, uint32_t ctx, uint64_t value,
++            int result, int error, uint64_t us)
++{
++   if (dev->duo.level && take(&dev->duo.notes, 32))
++      duo_line(dev, true, "event=detail op=%s ctx=%u value=%" PRIu64
++               " result=%d errno=%d us=%" PRIu64, why, ctx, value,
++               result, error, us);
++}
++
++/* The last CP write observed on this device is evidence of progress,
++ * not completion or attribution to one queue. No idle, cache flush or
++ * attempt to read GPU addresses. Treat a changing pass ID as inconclusive.
++ */
++static void
++duo_progress(tu_device *dev)
++{
++   if (dev->duo.level < 2 || !dev->global_bo_map)
++      return;
++   auto *p = dev->global_bo_map->duo_progress;
++   uint32_t id = p[1], phase = p[0];
++   uint32_t w = p[2], h = p[3], draws = p[4], att = p[5], flags = p[6];
++   uint32_t queries = p[7], barriers = p[8], bw = p[9], tail = p[10];
++   bool matched = id && id == tail && id == p[1] && phase == p[0];
++   duo_line(dev, true, "event=cp pass=%u phase=0x%x matched=%u size=%ux%u"
++            " draws=%u attachments=%u flags=0x%x oq=%u barriers=%u bw=%u",
++            id, phase, (unsigned)matched, w, h, draws, att, flags, queries,
++            barriers, bw);
++}
++
++static void
++duo_read_timestamps(tu_device *dev, uint32_t ctx)
++{
++   if (!ctx)
++      return;
++   /* Diagnostic reads only. Never consume a second RESET_STAT report. */
++   const unsigned types[] = {KGSL_TIMESTAMP_CONSUMED, KGSL_TIMESTAMP_RETIRED,
++                             KGSL_TIMESTAMP_QUEUED};
++   uint32_t v[3] = {};
++   int e[3] = {};
++   for (unsigned i = 0; i < ARRAY_SIZE(v); i++) {
++      struct kgsl_cmdstream_readtimestamp_ctxtid r = {
++         .context_id = ctx, .type = types[i],
++      };
++      if (ioctl(dev->fd, IOCTL_KGSL_CMDSTREAM_READTIMESTAMP_CTXTID, &r))
++         e[i] = errno;
++      else
++         v[i] = r.timestamp;
++   }
++   duo_line(dev, true, "event=kgsl ctx=%u consumed=%u retired=%u queued=%u"
++            " read_errno=%d/%d/%d", ctx, v[0], v[1], v[2], e[0], e[1], e[2]);
++}
++
++void
++tu_duo_incident(tu_device *dev, const char *why, uint32_t ctx, uint64_t target,
++                int result, int error, uint64_t us)
++{
++   auto &log = dev->duo;
++   if (!log.level)
++      return;
++   const int saved = errno;
++   const bool lost = result < 0;
++   if (!take(lost ? &log.failed : &log.slow, 3)) {
++      tu_duo_note(dev, why, ctx, target, result, error, us);
++      return;
++   }
++   const uint64_t now = os_time_get_nano();
++   duo_line(dev, true, "event=incident op=%s ctx=%u target=%" PRIu64
++            " result=%d errno=%d us=%" PRIu64, why, ctx, target,
++            result, error, us);
++   duo_progress(dev);
++
++   tu_duo_submit snap[TU_DUO_HISTORY];
++   uint32_t used = 0, head = 0;
++   if (try_ring(log)) {
++      head = log.head;
++      used = log.used;
++      memcpy(snap, log.history, sizeof(snap));
++      drop_ring(log);
++   } else {
++      duo_line(dev, true, "event=history-busy");
++   }
++   /* Newest first, so even a process exiting mid-report leaves a tail. */
++   for (uint32_t n = 0; n < used; n++) {
++      const auto &s = snap[(head + TU_DUO_HISTORY - 1 - n) % TU_DUO_HISTORY];
++      const auto &p = s.passes;
++      if (!ctx)
++         ctx = s.ctx;
++      const uint64_t age = now > s.ns ? (now - s.ns) / 1000 : 0;
++      duo_line(dev, true, "event=submit back=%u age_us=%" PRIu64
++               " ctx=%u submit=%u ts=%u ib=%u offset=%u sync=%u waits=%u"
++               " signals=%u us=%u pass=%u..%u sys=%u gmem=%u draws=%u"
++               " oq=%u barriers=%u flags=0x%x", n, age, s.ctx, s.seq, s.ts,
++               s.ibs, s.offset, s.sync, s.waits, s.signals, s.us, p.first,
++               p.last, p.sysmem, p.gmem, p.draws, p.queries, p.barriers, p.flags);
++   }
++   duo_read_timestamps(dev, ctx);
++   duo_line(dev, true, "event=end-incident op=%s history=%u", why, used);
++   errno = saved;
++}
++
++void
++tu_duo_finish(tu_device *dev)
++{
++   auto &log = dev->duo;
++   if (log.level && (log.nxnative || log.level == 2))
++      duo_line(dev, false, "event=device-destroy submits=%u passes=%u skipped=%u",
++               dev->submit_count, log.pass, log.skips);
++}
++
++/* Also cover waits which time out before a timeline point reaches KGSL.
++ * No polling, timeout change, restart or conversion of any return code.
++ */
++VKAPI_ATTR VkResult VKAPI_CALL
++tu_WaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo *info,
++                  uint64_t timeout)
++{
++   VK_FROM_HANDLE(tu_device, dev, device);
++   if (!dev->duo.level)
++      return vk_common_WaitSemaphores(device, info, timeout);
++   const uint64_t start = os_time_get_nano();
++   const VkResult ret = vk_common_WaitSemaphores(device, info, timeout);
++   const uint64_t elapsed = os_time_get_nano() - start;
++   if (unlikely(ret < 0 || elapsed >= slow_ns)) {
++      const uint64_t value = info->semaphoreCount ? info->pValues[0] : 0;
++      tu_duo_incident(dev, "semaphore", 0, value, ret, 0, elapsed / 1000);
++   }
++   return ret;
++}
++
++VKAPI_ATTR VkResult VKAPI_CALL
++tu_WaitForFences(VkDevice device, uint32_t count, const VkFence *fences,
++                 VkBool32 all, uint64_t timeout)
++{
++   VK_FROM_HANDLE(tu_device, dev, device);
++   if (!dev->duo.level)
++      return vk_common_WaitForFences(device, count, fences, all, timeout);
++   const uint64_t start = os_time_get_nano();
++   const VkResult ret = vk_common_WaitForFences(device, count, fences, all, timeout);
++   const uint64_t elapsed = os_time_get_nano() - start;
++   if (unlikely(ret < 0 || elapsed >= slow_ns))
++      tu_duo_incident(dev, "fences", 0, count, ret, 0, elapsed / 1000);
++   return ret;
++}

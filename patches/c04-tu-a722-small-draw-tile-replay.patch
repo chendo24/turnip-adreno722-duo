@@ -1,0 +1,91 @@
+From: Turnip Duo
+Subject: tu/a722: account for small primitive replay in bandwidth selection
+
+On the 1 MiB A722 a long list of small, opaque, single-target draws can
+spend more time replaying per-tile state than writing the target directly.
+Account for this once in the bandwidth estimate. Keep sample feedback and
+switching hysteresis so high overdraw can still select GMEM. No app ID,
+forced rendering mode or changes to required synchronization.
+
+Scope the cost to ordinary single-sample, 32-bit color-only passes with
+multiple tiles, at most six vertices per draw on average, no input
+attachments, resolves or extra destination reads.
+---
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -1330,7 +1330,8 @@
+                                    bool small_gmem,
+                                    uint32_t tile_count,
+                                    bool has_subpass_fence,
+-                                   bool has_gmem_input_att)
++                                   bool has_gmem_input_att,
++                                   bool small_draw_candidate)
+       {
+          uint32_t pass_pixel_count = calc_pass_pixel_count(cmd_state);
+ 
+@@ -1414,9 +1415,29 @@
+                (sparse_w > 0u && clamped_verts > 0u)
+                   ? ((clamped_verts * 64u * sparse_w) >> 10)
+                   : 0u;
+-            const uint64_t draw_binning_overhead =
+-               static_cast<uint64_t>(rp_state->drawcall_count) *
+-               static_cast<uint64_t>(tile_count) * 256u;
++            /* On A722 small opaque draws are limited by per-tile replay.
++             * The 16 KiB floor is an equivalent cost, not a byte transfer.
++             * Cap the adjustment per draw rather than extrapolating it
++             * with resolution. The sampled pixel cost still wins for
++             * heavy overdraw. Keep the existing model for MRT, depth,
++             * MSAA, layered passes and geometry-heavy workloads.
++             */
++            uint64_t replay_cost = static_cast<uint64_t>(tile_count) * 256u;
++            const uint64_t draws = rp_state->drawcall_count;
++            if (small_draw_candidate && tile_count > 1 && draws >= 128 &&
++                rp_state->vertex_count && rp_state->vertex_count <= draws * 6 &&
++                rp_state->drawcall_bandwidth_per_sample_sum == draws * 4 &&
++                pass->attachment_count == 1 && pass->subpass_count == 1 &&
++                pass->num_views <= 1 && framebuffer->layers == 1 &&
++                !pass->has_fdm && !has_gmem_input_att &&
++                pass->subpasses[0].color_count == 1 &&
++                pass->subpasses[0].depth_stencil_attachment.attachment == VK_ATTACHMENT_UNUSED &&
++                pass->attachments[0].store && !pass->attachments[0].will_be_resolved &&
++                pass->attachments[0].samples == VK_SAMPLE_COUNT_1_BIT &&
++                pass->attachments[0].cpp == 4)
++               replay_cost = MAX2(replay_cost, 16u * 1024u);
++
++            const uint64_t draw_binning_overhead = draws * replay_cost;
+             const uint64_t occ_query_overhead =
+                static_cast<uint64_t>(rp_state->occlusion_query_count_in_rp) *
+                static_cast<uint64_t>(tile_count) * 40960u;
+@@ -2350,6 +2371,13 @@
+     * Note: If we detect a small RP to be latency sensitive, we enable the autotuner for it anyway.
+     */
+    const bool small_gmem = device->physical_device->gmem_size <= 1024 * 1024;
++   /* A dynamic pass reserves input descriptors even when no shader
++    * reads the framebuffer. Use its recorded input-read barrier below.
++    */
++   const bool small_draw_candidate =
++      (uint32_t)device->compiler->dev_id->chip_id == 0x43020100 &&
++      (pass == &cmd_buffer->dynamic_pass ||
++       (pass->subpass_count == 1 && !pass->subpasses[0].input_count));
+    const uint32_t tile_count =
+       cmd_state->tiling
+          ? (cmd_state->tiling->vsc.tile_count.width *
+@@ -2519,7 +2547,7 @@
+           history.bandwidth.should_skip_sampling_steady()) {
+          return history.bandwidth.get_optimal_mode(
+             history, cmd_state, pass, framebuffer, rp_state, small_gmem, tile_count,
+-            device->physical_device->info->props.has_subpass_fence, has_gmem_input_att);
++            device->physical_device->info->props.has_subpass_fence, has_gmem_input_att, small_draw_candidate);
+       }
+    }
+ 
+@@ -2547,7 +2575,7 @@
+    if (config.is_enabled(algorithm::BANDWIDTH))
+       return history.bandwidth.get_optimal_mode(
+          history, cmd_state, pass, framebuffer, rp_state, small_gmem, tile_count,
+-         device->physical_device->info->props.has_subpass_fence, has_gmem_input_att);
++         device->physical_device->info->props.has_subpass_fence, has_gmem_input_att, small_draw_candidate);
+ 
+    return default_mode;
+ }

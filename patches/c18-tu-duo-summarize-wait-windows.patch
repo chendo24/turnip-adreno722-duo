@@ -1,0 +1,145 @@
+From: Turnip Duo
+Subject: tu/duo: count short stalls in the existing samples
+
+Label failed timestamp reads separately. Count host waits by type and duration, including timeouts.
+Report the maximum KGSL command cost and the number of slow submissions.
+Reuse the existing readings, 15-second pulses, final line and incident
+budgets. The counters measure calls, not frames or GPU execution time.
+
+Generated-by: LLM
+---
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -1402,7 +1402,8 @@
+     * - ENOENT - Context has been detached.
+     */
+    const bool lost = error == EDEADLK || error == EPROTO || error == ENOENT;
+-   tu_duo_incident(device, "timestamp", context_id, timestamp,
++   tu_duo_incident(device, !strcmp(operation, "read") ? "timestamp-read" : "timestamp",
++                   context_id, timestamp,
+                    lost ? VK_ERROR_DEVICE_LOST : VK_ERROR_UNKNOWN, error, 0);
+    if (lost)
+       return vk_device_set_lost(&device->vk, "KGSL timestamp %s failed: context %u, timestamp %u, errno %d (%s)",
+diff --git a/src/freedreno/vulkan/tu_duo_log.h b/src/freedreno/vulkan/tu_duo_log.h
+--- a/src/freedreno/vulkan/tu_duo_log.h
++++ b/src/freedreno/vulkan/tu_duo_log.h
+@@ -30,7 +30,9 @@
+    /* Protected by submit_mutex. */
+    struct tu_duo_passes current;
+    uint64_t next_pulse;
+-   uint32_t pulse, skips;
++   uint32_t skips, window_cmds, max_us, max_ib, submit_33ms;
++   /* Each slow wait belongs to exactly one atomic bucket. */
++   uint32_t sem_33ms, sem_67ms, fence_33ms, fence_67ms;
+    /* A separate, non-blocking gate protects the ring. Never take the
+     * driver's submit mutex in a wait or log while holding this gate.
+     */
+diff --git a/src/freedreno/vulkan/tu_duo_log.cc b/src/freedreno/vulkan/tu_duo_log.cc
+--- a/src/freedreno/vulkan/tu_duo_log.cc
++++ b/src/freedreno/vulkan/tu_duo_log.cc
+@@ -26,6 +26,8 @@
+ 
+ static constexpr uint64_t slow_ns = 200000000;
+ static constexpr uint64_t pulse_ns = 15000000000ull;
++static constexpr uint64_t frame_ns = 33333334ull;
++static constexpr uint64_t two_frames_ns = 66666667ull;
+ 
+ /* Never touch app paths or open a log. Peanuts points stderr at its own
+  * append-only run log. One bounded write also works before _exit(). Avoid
+@@ -85,7 +87,7 @@
+       }
+    }
+    if (log.level && (nxnative || log.level == 2))
+-      duo_line(dev, false, "event=queue schema=1 level=%u ctx=%u flags=0x%x"
++      duo_line(dev, false, "event=queue schema=2 level=%u ctx=%u flags=0x%x"
+                " nxnative=%u runlog=%u history=%u slow_ms=200",
+                log.level, ctx, flags, log.nxnative, log.to_file, TU_DUO_HISTORY);
+ }
+@@ -101,6 +103,30 @@
+ {
+    __atomic_store_n(&log.busy, 0u, __ATOMIC_RELEASE);
+ }
++
++/* Fold sub-200 ms stalls into the existing periodic output. Only slow
++ * waits need atomic updates. Reuse the existing clock readings and
++ * periodic writes without acquiring another lock. Timings are wall times, including scheduling.
++ */
++static void
++duo_record_wait(uint32_t *one, uint32_t *two, uint64_t ns)
++{
++   if (unlikely(ns >= frame_ns))
++      __atomic_fetch_add(ns >= two_frames_ns ? two : one, 1u, __ATOMIC_RELAXED);
++}
++
++static uint32_t
++duo_take_count(uint32_t *count)
++{
++   return __atomic_exchange_n(count, 0u, __ATOMIC_RELAXED);
++}
++
++#define DUO_WINDOW_FMT " window_cmds=%u max_us=%u max_ib=%u submit_33ms=%u" \
++                       " sem_33ms=%u sem_67ms=%u fence_33ms=%u fence_67ms=%u"
++#define DUO_WINDOW_ARGS(log)                                                  \
++   (log).window_cmds, (log).max_us, (log).max_ib, (log).submit_33ms,           \
++   duo_take_count(&(log).sem_33ms), duo_take_count(&(log).sem_67ms),           \
++   duo_take_count(&(log).fence_33ms), duo_take_count(&(log).fence_67ms)
+ 
+ /* submit_mutex serializes producers. Readers never wait for the submitter,
+  * and the submitter can drop a sample rather than wait for a reader.
+@@ -125,14 +151,22 @@
+    } else {
+       log.skips++;
+    }
++   if (log.nxnative || log.level == 2) {
++      log.window_cmds++;
++      log.max_us = MAX2(log.max_us, us);
++      log.max_ib = MAX2(log.max_ib, ibs);
++      log.submit_33ms += now - start >= frame_ns;
++   }
+    if (unlikely(now >= log.next_pulse) && (log.nxnative || log.level == 2)) {
+       log.next_pulse = now + pulse_ns;
+       const auto &p = log.current;
+       duo_line(dev, false, "event=sample ctx=%u submit=%u ts=%u ib=%u us=%u"
+                " pass=%u..%u sys=%u gmem=%u draws=%u oq=%u barriers=%u"
+-               " flags=0x%x skipped=%u", ctx, seq, ts, ibs, us, p.first,
+-               p.last, p.sysmem, p.gmem, p.draws, p.queries, p.barriers,
+-               p.flags, log.skips);
++               " flags=0x%x skipped=%u" DUO_WINDOW_FMT,
++               ctx, seq, ts, ibs, us, p.first, p.last, p.sysmem, p.gmem,
++               p.draws, p.queries, p.barriers, p.flags, log.skips,
++               DUO_WINDOW_ARGS(log));
++      log.window_cmds = log.max_us = log.max_ib = log.submit_33ms = 0;
+    }
+    if (unlikely(now - start >= slow_ns))
+       tu_duo_incident(dev, "slow-submit", ctx, ts, VK_SUCCESS, 0, us);
+@@ -256,8 +290,9 @@
+ {
+    auto &log = dev->duo;
+    if (log.level && (log.nxnative || log.level == 2))
+-      duo_line(dev, false, "event=device-destroy submits=%u passes=%u skipped=%u",
+-               dev->submit_count, log.pass, log.skips);
++      duo_line(dev, false, "event=device-destroy submits=%u passes=%u skipped=%u"
++               DUO_WINDOW_FMT, dev->submit_count, log.pass, log.skips,
++               DUO_WINDOW_ARGS(log));
+ }
+ 
+ /* Also cover waits which time out before a timeline point reaches KGSL.
+@@ -273,6 +308,8 @@
+    const uint64_t start = os_time_get_nano();
+    const VkResult ret = vk_common_WaitSemaphores(device, info, timeout);
+    const uint64_t elapsed = os_time_get_nano() - start;
++   if (dev->duo.nxnative || dev->duo.level == 2)
++      duo_record_wait(&dev->duo.sem_33ms, &dev->duo.sem_67ms, elapsed);
+    if (unlikely(ret < 0 || elapsed >= slow_ns)) {
+       const uint64_t value = info->semaphoreCount ? info->pValues[0] : 0;
+       tu_duo_incident(dev, "semaphore", 0, value, ret, 0, elapsed / 1000);
+@@ -290,6 +327,8 @@
+    const uint64_t start = os_time_get_nano();
+    const VkResult ret = vk_common_WaitForFences(device, count, fences, all, timeout);
+    const uint64_t elapsed = os_time_get_nano() - start;
++   if (dev->duo.nxnative || dev->duo.level == 2)
++      duo_record_wait(&dev->duo.fence_33ms, &dev->duo.fence_67ms, elapsed);
+    if (unlikely(ret < 0 || elapsed >= slow_ns))
+       tu_duo_incident(dev, "fences", 0, count, ret, 0, elapsed / 1000);
+    return ret;

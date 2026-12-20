@@ -1,0 +1,100 @@
+From: Turnip Duo
+Subject: vk: snapshot the timeline under lock and keep polls nonblocking
+
+Read highest_past before releasing the state mutex. A zero timeout
+requests the instantaneous state. Pass the same sentinel used by
+GetFenceStatus and return directly for points awaiting submission.
+Do not poll unrelated newer points when the requested value is already
+known complete. Nonzero waits still use the original absolute deadline.
+
+Generated-by: LLM
+---
+diff --git a/src/vulkan/runtime/vk_sync_timeline.c b/src/vulkan/runtime/vk_sync_timeline.c
+--- a/src/vulkan/runtime/vk_sync_timeline.c
++++ b/src/vulkan/runtime/vk_sync_timeline.c
+@@ -490,14 +490,11 @@
+ 
+    mtx_lock(&state->mutex);
+    VkResult result = vk_sync_timeline_gc_locked(device, state, true);
++   if (result == VK_SUCCESS)
++      *value = state->highest_past;
+    mtx_unlock(&state->mutex);
+ 
+-   if (result != VK_SUCCESS)
+-      return result;
+-
+-   *value = state->highest_past;
+-
+-   return VK_SUCCESS;
++   return result;
+ }
+ 
+ static VkResult
+@@ -514,9 +511,16 @@
+     * nobody wakes us, so look for a lost device once a second.
+     */
+    while (state->highest_pending < wait_value) {
+-      uint64_t wake_ns = abs_timeout_ns;
+-      if (abs_timeout_ns != 0)
+-         wake_ns = MIN2(wake_ns, os_time_get_absolute_timeout(1000000000));
++      /* The mutex already protects the pending value. A poll cannot
++       * become ready here without releasing it, so do not enter a
++       * condition wait with a deadline in the past.
++       */
++      if (vk_device_is_lost(device))
++         return VK_ERROR_DEVICE_LOST;
++      if (!abs_timeout_ns)
++         return VK_TIMEOUT;
++      const uint64_t wake_ns =
++         MIN2(abs_timeout_ns, os_time_get_absolute_timeout(1000000000));
+ 
+       struct timespec wake_ts;
+       timespec_from_nsec(&wake_ts, wake_ns);
+@@ -535,7 +539,7 @@
+          return vk_errorf(device, VK_ERROR_UNKNOWN, "cnd_timedwait failed");
+    }
+ 
+-   if (wait_flags & VK_SYNC_WAIT_PENDING)
++   if ((wait_flags & VK_SYNC_WAIT_PENDING) || state->highest_past >= wait_value)
+       return VK_SUCCESS;
+ 
+    VkResult result = vk_sync_timeline_gc_locked(device, state, false);
+diff --git a/src/vulkan/runtime/vk_semaphore.c b/src/vulkan/runtime/vk_semaphore.c
+--- a/src/vulkan/runtime/vk_semaphore.c
++++ b/src/vulkan/runtime/vk_semaphore.c
+@@ -338,7 +338,8 @@
+    if (pWaitInfo->semaphoreCount == 0)
+       return VK_SUCCESS;
+ 
+-   uint64_t abs_timeout_ns = os_time_get_absolute_timeout(timeout);
++   /* Preserve the explicit poll used by the sync backends. */
++   const uint64_t abs_timeout_ns = timeout ? os_time_get_absolute_timeout(timeout) : 0;
+ 
+    const uint32_t wait_count = pWaitInfo->semaphoreCount;
+    STACK_ARRAY(struct vk_sync_wait, waits, pWaitInfo->semaphoreCount);
+diff --git a/src/vulkan/runtime/vk_fence.c b/src/vulkan/runtime/vk_fence.c
+--- a/src/vulkan/runtime/vk_fence.c
++++ b/src/vulkan/runtime/vk_fence.c
+@@ -263,7 +263,8 @@
+    if (fenceCount == 0)
+       return VK_SUCCESS;
+ 
+-   uint64_t abs_timeout_ns = os_time_get_absolute_timeout(timeout);
++   /* Preserve the explicit poll used by the sync backends. */
++   const uint64_t abs_timeout_ns = timeout ? os_time_get_absolute_timeout(timeout) : 0;
+ 
+    STACK_ARRAY(struct vk_sync_wait, waits, fenceCount);
+    if (unlikely(!waits))
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -1375,6 +1375,9 @@
+ static int
+ get_relative_ms(uint64_t abs_timeout_ns)
+ {
++   if (!abs_timeout_ns)
++      return 0;
++
+    if (abs_timeout_ns >= INT64_MAX)
+       /* We can assume that a wait with a value this high is a forever wait
+        * and return -1 here as it's the infinite timeout for ppoll() while

@@ -1,0 +1,3 @@
+Engine,Batches,Passes,Draws,Color + depth samples,Wrong samples,Wrong queries,Direct / tiled in snapshot,Submission + wait mean (µs),Maximum (µs)
+nxnative,10800,259200,1620000,4976640000,0,0,24 / 0,961.7,7042.2
+other,10800,259200,1620000,4976640000,0,0,22 / 2,1002.7,7174.5

@@ -1,0 +1,22 @@
+scene,driver,trial,shader_directory,sample_s,overlapping_reads,gaps,resolution_scale,hardware_shader,depth_first_default,intervals,hz,median_ms,p95_ms,p99_ms,maximum_ms,above_42_ms,above_100_ms,gpu_average_mhz,busy_average_percent,surface_index,allocated_sizes_and_counts_after_sample,initial_battery_c,initial_thermal_status
+"Mario Kart 7, race intro",15.2.1,c,Fresh,26,26,0,3,false,no,1128,59.42,16.68,16.69,16.693,100.068,2,2,1150.0,12.55,0,,36.0,3
+"Mario Kart 7, race intro",15.2.1,w,Repeat,26,26,0,3,false,no,1126,59.35,16.687,16.694,16.696,100.11,2,2,1150.0,12.85,0,720x1280 (6),36.0,3
+"Mario Kart 7, race intro",RF v53,c,Fresh,26,26,0,3,false,yes,1126,59.34,16.688,16.696,16.698,100.133,2,2,1078.75,12.4,0,720x1280 (6),35.0,3
+"Mario Kart 7, race intro",RF v53,w,Repeat,26,26,0,3,false,yes,1127,59.36,16.683,16.69,16.692,100.103,2,2,1108.75,12.3,0,720x1280 (6),35.0,3
+"Mario Kart 7, race intro",15.1,c,Fresh,26,26,0,3,false,no,1126,59.36,16.684,16.691,16.694,100.145,2,2,1150.0,12.35,0,720x1280 (6),35.0,3
+"Mario Kart 7, race intro",15.2-botlog,c,Fresh,26,26,0,3,false,no,1128,59.4,16.682,16.688,16.691,100.098,2,2,1150.0,11.8,0,720x1280 (6),35.0,3
+"Mario Kart 7, race intro",15.2.1,c2,Fresh 2,26,26,0,3,false,no,1127,59.36,16.683,16.689,16.691,100.105,2,2,1150.0,12.05,0,720x1280 (6),35.0,3
+"Professor Layton, prologue",15.2-botlog,c,Fresh,40,40,0,3,false,no,986,29.91,33.376,33.388,33.392,91.817,1,0,1150.0,16.59,0,720x1280 (6),35.0,3
+"Professor Layton, prologue",15.1,c,Fresh,40,40,0,3,false,no,987,29.92,33.374,33.385,33.388,83.421,1,0,1150.0,16.62,0,720x1280 (6),35.0,3
+"Professor Layton, prologue",RF v53,c,Fresh,40,40,0,3,false,yes,986,29.92,33.369,33.384,41.705,108.473,1,1,1077.21,35.85,0,720x1280 (6),35.0,3
+"Professor Layton, prologue",RF v53,w,Repeat,40,40,0,3,false,yes,987,29.94,33.367,33.381,41.703,75.075,2,0,1077.21,35.56,0,720x1280 (6),35.0,3
+"Professor Layton, prologue",15.2.1,c,Fresh,40,40,0,3,false,no,987,29.93,33.364,33.376,33.379,83.416,1,0,1150.0,16.68,0,720x1280 (6),35.0,3
+"Professor Layton, prologue",15.2.1,w,Repeat,40,40,0,3,false,no,988,29.95,33.359,33.374,33.378,58.364,1,0,1150.0,16.74,0,720x1280 (6),35.0,3
+"Luigi’s Mansion 2, stationary",15.2.1,c,Fresh,27,27,0,3,false,no,289,14.51,66.717,75.061,75.076,75.083,289,0,1150.0,10,1,720x1280 (6),35.0,3
+"Luigi’s Mansion 2, stationary",RF v53,c,Fresh,27,27,0,3,false,yes,286,14.39,66.742,75.09,75.105,75.112,286,0,1150.0,10,1,720x1280 (6),35.0,3
+"Luigi’s Mansion 2, stationary",15.2-botlog,c,Fresh,27,27,0,3,false,no,286,14.39,66.742,75.091,75.109,75.119,286,0,1150.0,9.86,0,720x1280 (6),35.0,3
+"Luigi’s Mansion 2, stationary",15.1,c,Fresh,27,27,0,3,false,no,287,14.4,66.717,75.061,75.076,75.085,287,0,1150.0,10,0,720x1280 (6),35.0,3
+"Luigi’s Mansion 2, walking",15.2.1,move,Fresh,27,27,0,3,false,no,286,14.37,66.732,75.076,75.085,75.094,286,0,1150.0,10,0,720x1280 (6),35.0,3
+"Luigi’s Mansion 2, walking",RF v53,move,Fresh,27,27,0,3,false,yes,284,14.27,66.734,75.079,75.102,91.708,284,0,1139.29,10,0,720x1280 (6),35.0,3
+"Luigi’s Mansion 2, walking",15.2-botlog,move,Fresh,27,27,0,3,false,no,285,14.32,66.736,75.079,75.092,75.098,285,0,1150.0,10,0,720x1280 (6),35.0,3
+"Luigi’s Mansion 2, walking",15.1,move,Fresh,27,27,0,3,false,no,287,14.4,66.737,75.084,75.092,75.113,287,0,1150.0,10,1,720x1280 (6),35.0,3

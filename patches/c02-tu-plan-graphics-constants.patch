@@ -1,0 +1,184 @@
+From: Turnip Duo
+Subject: tu: size per-stage constant packets at graphics link time
+
+Constant ranges, inline UBO counts and bindless address counts are fixed by
+the linked graphics program. Compute their packet budget and stage mask
+once, including for the library case where the program is copied as a
+whole. Iterate only stages that have a per-stage payload when recording
+draws. Shared pushes are still emitted once. Compute continues to use its
+currently bound shader. Never cache mutable addresses or push data.
+---
+diff --git a/src/freedreno/vulkan/tu_pipeline.h b/src/freedreno/vulkan/tu_pipeline.h
+--- a/src/freedreno/vulkan/tu_pipeline.h
++++ b/src/freedreno/vulkan/tu_pipeline.h
+@@ -121,6 +121,37 @@
+                                b.dst_alpha_blend_factor == VK_BLEND_FACTOR_ZERO);
+ }
+ 
++static inline uint32_t
++tu6_user_consts_size(const struct tu_const_state *const_state,
++                     bool ldgk,
++                     bool load_shader_consts_via_preamble)
++{
++   uint32_t dwords = 0;
++
++   if (const_state->push_consts.type == IR3_PUSH_CONSTS_PER_STAGE) {
++      unsigned num_units = const_state->push_consts.dwords;
++      dwords += 4 + num_units;
++      assert(num_units > 0);
++   }
++
++   if (ldgk) {
++      dwords += 6 + (2 * const_state->num_inline_ubos + 4);
++   } else {
++      dwords += 8 * const_state->num_inline_ubos;
++   }
++
++   if (const_state->num_bindless_base_addresses > 0) {
++      if (load_shader_consts_via_preamble) {
++         if (const_state->bindless_base_addrs_ubo.idx != -1)
++            dwords += 6 + (2 * const_state->num_bindless_base_addresses + 4);
++      } else {
++         dwords += 4 + align(const_state->num_bindless_base_addresses * 2, 4);
++      }
++   }
++
++   return dwords;
++}
++
+ struct tu_program_state
+ {
+       struct tu_draw_state config_state;
+@@ -133,6 +164,8 @@
+       struct tu_draw_state fs_state;
+ 
+       struct tu_push_constant_range shared_consts;
++      uint32_t user_const_dwords;
++      uint32_t user_const_stages;
+ 
+       struct tu_program_descriptor_linkage link[MESA_SHADER_STAGES];
+ 
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -2762,6 +2762,8 @@
+       }
+    }
+ 
++   prog->user_const_dwords = 0;
++   prog->user_const_stages = 0;
+    for (unsigned i = 0; i < ARRAY_SIZE(variants); i++) {
+       if (!variants[i])
+          continue;
+@@ -2769,6 +2771,17 @@
+       tu_pipeline_set_linkage(&prog->link[i],
+                               &shaders[i]->const_state,
+                               variants[i]);
++
++      if (i <= MESA_SHADER_FRAGMENT) {
++         const auto &props = dev->physical_device->info->props;
++         const uint32_t dwords = tu6_user_consts_size(
++            &prog->link[i].tu_const_state, props.load_inline_uniforms_via_preamble_ldgk,
++            props.load_shader_consts_via_preamble);
++         if (dwords) {
++            prog->user_const_dwords += dwords;
++            prog->user_const_stages |= BITFIELD_BIT(i);
++         }
++      }
+ 
+       if (shaders[i]->const_state.num_bindless_base_addresses)
+          prog->uses_bindless_base_addrs = true;
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -8585,38 +8585,6 @@
+ }
+ TU_GENX(tu_CmdBeginCustomResolveEXT);
+ 
+-static uint32_t
+-tu6_user_consts_size(const struct tu_const_state *const_state,
+-                     bool ldgk,
+-                     bool load_shader_consts_via_preamble,
+-                     mesa_shader_stage type)
+-{
+-   uint32_t dwords = 0;
+-
+-   if (const_state->push_consts.type == IR3_PUSH_CONSTS_PER_STAGE) {
+-      unsigned num_units = const_state->push_consts.dwords;
+-      dwords += 4 + num_units;
+-      assert(num_units > 0);
+-   }
+-
+-   if (ldgk) {
+-      dwords += 6 + (2 * const_state->num_inline_ubos + 4);
+-   } else {
+-      dwords += 8 * const_state->num_inline_ubos;
+-   }
+-
+-   if (const_state->num_bindless_base_addresses > 0) {
+-      if (load_shader_consts_via_preamble) {
+-         if (const_state->bindless_base_addrs_ubo.idx != -1)
+-            dwords += 6 + (2 * const_state->num_bindless_base_addresses + 4);
+-      } else {
+-         dwords += 4 + align(const_state->num_bindless_base_addresses * 2, 4);
+-      }
+-   }
+-
+-   return dwords;
+-}
+-
+ static void
+ tu6_emit_per_stage_push_consts(struct tu_cs *cs,
+                                const struct tu_const_state *const_state,
+@@ -8794,26 +8762,14 @@
+       dwords += shared_consts->dwords + 1;
+    }
+ 
+-   bool ldgk = cmd->device->physical_device->info->props.load_inline_uniforms_via_preamble_ldgk;
+-   bool load_shader_consts_via_preamble =
+-      cmd->device->physical_device->info->props.load_shader_consts_via_preamble;
+-   if (compute) {
+-      dwords +=
+-         tu6_user_consts_size(&cmd->state.shaders[MESA_SHADER_COMPUTE]->const_state,
+-                              ldgk,
+-                              load_shader_consts_via_preamble,
+-                              MESA_SHADER_COMPUTE);
+-   } else {
+-      for (uint32_t type = MESA_SHADER_VERTEX; type <= MESA_SHADER_FRAGMENT; type++) {
+-         const struct tu_shader *shader = cmd->state.shaders[type];
+-         if (!shader->variant)
+-            continue;
+-         dwords += tu6_user_consts_size(&shader->const_state,
+-                                        ldgk,
+-                                        load_shader_consts_via_preamble,
+-                                        static_cast<mesa_shader_stage>(type));
+-      }
+-   }
++   if (!compute)
++      return dwords + cmd->state.program->user_const_dwords;
++
++   const auto &props = cmd->device->physical_device->info->props;
++   dwords += tu6_user_consts_size(
++      &cmd->state.shaders[MESA_SHADER_COMPUTE]->const_state,
++      props.load_inline_uniforms_via_preamble_ldgk,
++      props.load_shader_consts_via_preamble);
+ 
+    return dwords;
+ }
+@@ -8951,15 +8907,9 @@
+    } else {
+       struct tu_descriptor_state *descriptors =
+          tu_get_descriptors_state(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
+-      for (uint32_t type = MESA_SHADER_VERTEX; type <= MESA_SHADER_FRAGMENT; type++) {
+-         if (!cmd->state.shaders[type]->variant)
+-            continue;
++      u_foreach_bit(type, cmd->state.program->user_const_stages) {
+          const struct tu_program_descriptor_linkage *link =
+             &cmd->state.program->link[type];
+-         if (link->tu_const_state.push_consts.type == IR3_PUSH_CONSTS_NONE &&
+-             !link->tu_const_state.num_inline_ubos &&
+-             !link->tu_const_state.num_bindless_base_addresses)
+-            continue;
+          tu6_emit_per_stage_push_consts(&cs, &link->tu_const_state,
+                                         &link->const_state,
+                                         static_cast<mesa_shader_stage>(type),

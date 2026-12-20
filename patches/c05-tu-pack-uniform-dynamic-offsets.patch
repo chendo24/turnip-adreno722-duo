@@ -1,0 +1,85 @@
+From: Turnip Duo
+Subject: tu: walk dense dynamic uniform descriptors by stride
+
+The sorted dynamic area of a set containing only dynamic UBOs (alongside
+any number of static bindings) is a dense list of 64-byte records. The
+number of records and their stride are already known at layout creation.
+
+Walk that list directly. Compare the updated address and range before the
+tail, keep every byte of the original record, and skip comparisons after
+a change makes the upload inevitable. No new checks on the static-only
+path. Mixed/storage sets retain their format-specific path.
+---
+diff --git a/src/freedreno/vulkan/tu_descriptor_set.h b/src/freedreno/vulkan/tu_descriptor_set.h
+--- a/src/freedreno/vulkan/tu_descriptor_set.h
++++ b/src/freedreno/vulkan/tu_descriptor_set.h
+@@ -92,6 +92,7 @@
+    bool has_immutable_samplers;
+    bool has_variable_descriptors;
+    bool has_inline_uniforms;
++   bool dynamic_ubos_only;
+ 
+    struct tu_bo *embedded_samplers;
+ 
+diff --git a/src/freedreno/vulkan/tu_descriptor_set.cc b/src/freedreno/vulkan/tu_descriptor_set.cc
+--- a/src/freedreno/vulkan/tu_descriptor_set.cc
++++ b/src/freedreno/vulkan/tu_descriptor_set.cc
+@@ -207,6 +207,7 @@
+    set_layout->shader_stages = 0;
+    set_layout->has_immutable_samplers = false;
+    set_layout->has_inline_uniforms = false;
++   set_layout->dynamic_ubos_only = true;
+    set_layout->size = 0;
+ 
+    uint32_t dynamic_offset_size = 0;
+@@ -299,6 +300,9 @@
+       uint32_t size =
+          ALIGN_POT(set_layout->binding[b].array_size * set_layout->binding[b].size, 4 * FDL6_TEX_CONST_DWORDS);
+       if (vk_descriptor_type_is_dynamic(binding->descriptorType)) {
++         set_layout->dynamic_ubos_only &=
++            binding->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC &&
++            set_layout->binding[b].size == 4 * FDL6_TEX_CONST_DWORDS;
+          dynamic_offset_size += size;
+       } else {
+          set_layout->size += size;
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -5363,6 +5363,37 @@
+       uint32_t *src = set->dynamic_descriptors;
+       uint32_t *dst = descriptors_state->dynamic_descriptors +
+          dynamic_offset_offset / 4;
++      if (set->layout->dynamic_ubos_only) {
++         /* Dynamic records are packed in binding/array order, with no
++          * space taken by static bindings. The range in the high bits
++          * is preserved by adding a valid offset to the packed address.
++          */
++         constexpr unsigned stride = 4 * FDL6_TEX_CONST_DWORDS;
++         const unsigned count = set->layout->dynamic_offset_size / stride;
++         assert(dyn_idx + count <= info->dynamicOffsetCount);
++         const uint32_t *offsets = info->pDynamicOffsets + dyn_idx;
++         const bool uploaded = dynamic_offset_offset + count * stride <=
++                               descriptors_state->dynamic_desc_uploaded_size;
++         for (unsigned j = 0; j < count; j++) {
++            uint64_t va = src[0] | (static_cast<uint64_t>(src[1]) << 32);
++            va += offsets[j];
++            const uint32_t lo = va, hi = va >> 32;
++            if (dynamic_changed || !uploaded || dst[0] != lo || dst[1] != hi ||
++                memcmp(dst + 2, src + 2, stride - 8)) {
++               dst[0] = lo;
++               dst[1] = hi;
++               memcpy(dst + 2, src + 2, stride - 8);
++               dynamic_changed = true;
++            }
++            dst += FDL6_TEX_CONST_DWORDS;
++            src += FDL6_TEX_CONST_DWORDS;
++         }
++         dyn_idx += count;
++         if (layout->set[idx].layout)
++            dynamic_offset_offset += layout->set[idx].layout->dynamic_offset_size;
++         continue;
++      }
++
+       unsigned cur_dyn_off = dynamic_offset_offset;
+       for (unsigned j = 0; j < set->layout->binding_count; j++) {
+          struct tu_descriptor_set_binding_layout *binding =

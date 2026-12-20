@@ -1,0 +1,139 @@
+From: Turnip Duo
+Subject: tu/kgsl: account for cached BOs before releasing ownership
+
+Concurrent reuse, eviction or a pressure drain can clear the BO as soon
+as the cache mutex is released. The previous free path then read size
+without owning the BO, sometimes after another thread had subtracted
+the bytes. Charge those bytes once, while still holding the mutex.
+Do not sample the cache length unlocked on either allocation retry path.
+Use thread-safe C++ local initialization for the immutable debug options.
+
+Generated-by: LLM
+---
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -52,17 +52,14 @@
+ static int
+ kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
+ {
+-   static int no_pwr_constraint = -1;
+-   if (unlikely(no_pwr_constraint < 0))
+-      no_pwr_constraint = debug_get_bool_option("TU_NO_PWR_CONSTRAINT", false) ? 1 : 0;
+-
+-   static int force_pwr_constraint = -1;
+-   if (unlikely(force_pwr_constraint < 0))
+-      force_pwr_constraint = debug_get_bool_option("TU_FORCE_PWR_CONSTRAINT", false) ? 1 : 0;
+-
+-   static int prio_opt = -2;
+-   if (unlikely(prio_opt == -2))
+-      prio_opt = (int)debug_get_num_option("TU_KGSL_PRIORITY", -1);
++   static const bool no_pwr_constraint =
++      debug_get_bool_option("TU_NO_PWR_CONSTRAINT", false);
++
++   static const bool force_pwr_constraint =
++      debug_get_bool_option("TU_FORCE_PWR_CONSTRAINT", false);
++
++   static const int prio_opt =
++      (int)debug_get_num_option("TU_KGSL_PRIORITY", -1);
+ 
+    /* Map Vulkan VK_KHR_global_priority (queue->priority: 1=HIGH, 2=MEDIUM,
+     * 3=LOW) directly to Qualcomm's OEM Adreno 722 KGSL priority buckets:
+@@ -411,11 +408,11 @@
+    return 0;
+ }
+ 
+-void
+-tu_kgsl_bo_cache_drain(struct tu_device *dev)
++static bool
++kgsl_drain_cached_bos(struct tu_device *dev)
+ {
+    if (!dev->kgsl_bo_cache.initialized)
+-      return;
++      return false;
+ 
+    struct tu_bo *to_free[TU_KGSL_BO_CACHE_MAX_BOS];
+    uint32_t n = 0;
+@@ -442,6 +439,13 @@
+       memset(to_free[i], 0, sizeof(*to_free[i]));
+       safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUMEM_FREE_ID, &req);
+    }
++   return n != 0;
++}
++
++void
++tu_kgsl_bo_cache_drain(struct tu_device *dev)
++{
++   kgsl_drain_cached_bos(dev);
+ }
+ 
+ static VkResult
+@@ -478,17 +482,14 @@
+ 
+    uint64_t kgsl_flags = 0;
+ 
+-   static int no_llc_coherent = -1;
+-   if (unlikely(no_llc_coherent < 0))
+-      no_llc_coherent = debug_get_bool_option("TU_NO_LLC_COHERENT", false) ? 1 : 0;
+-
+-   static int no_superpages = -1;
+-   if (unlikely(no_superpages < 0))
+-      no_superpages = debug_get_bool_option("TU_NO_SUPERPAGES", false) ? 1 : 0;
+-
+-   static int no_bo_cache = -1;
+-   if (unlikely(no_bo_cache < 0))
+-      no_bo_cache = debug_get_bool_option("TU_NO_BO_CACHE", false) ? 1 : 0;
++   static const bool no_llc_coherent =
++      debug_get_bool_option("TU_NO_LLC_COHERENT", false);
++
++   static const bool no_superpages =
++      debug_get_bool_option("TU_NO_SUPERPAGES", false);
++
++   static const bool no_bo_cache =
++      debug_get_bool_option("TU_NO_BO_CACHE", false);
+ 
+    /* On Adreno SoCs with hardware IO-coherency + GPU system LLC slice (such as
+     * Dragonwing Q7790 / Adreno 722), Qualcomm's OEM Vulkan driver allocates
+@@ -645,8 +646,7 @@
+       };
+ 
+       ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUOBJ_ALLOC, &req);
+-      if (ret && dev->kgsl_bo_cache.initialized && dev->kgsl_bo_cache.count > 0) {
+-         tu_kgsl_bo_cache_drain(dev);
++      if (ret && kgsl_drain_cached_bos(dev)) {
+          ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUOBJ_ALLOC, &req);
+       }
+       if (ret) {
+@@ -679,8 +679,7 @@
+       };
+ 
+       ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUMEM_ALLOC_ID, &req);
+-      if (ret && dev->kgsl_bo_cache.initialized && dev->kgsl_bo_cache.count > 0) {
+-         tu_kgsl_bo_cache_drain(dev);
++      if (ret && kgsl_drain_cached_bos(dev)) {
+          ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUMEM_ALLOC_ID, &req);
+       }
+       if (ret) {
+@@ -997,6 +996,10 @@
+           dev->kgsl_bo_cache.total_bytes + bo->size <= TU_KGSL_BO_CACHE_MAX_BYTES) {
+          bo->base = NULL;
+          bo->name = NULL;
++         /* After unlocking, a concurrent drain or eviction may have
++          * zeroed this BO. Account it before publishing ownership.
++          */
++         vk_memory_budget_add(dev->physical_device->memory_budget, 0, bo->size);
+          dev->kgsl_bo_cache.bos[dev->kgsl_bo_cache.count++] = bo;
+          dev->kgsl_bo_cache.total_bytes += bo->size;
+          cached = true;
+@@ -1014,10 +1017,8 @@
+          safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUMEM_FREE_ID, &free_req);
+       }
+ 
+-      if (cached) {
+-         vk_memory_budget_add(dev->physical_device->memory_budget, 0, bo->size);
++      if (cached)
+          return;
+-      }
+    }
+ 
+    struct kgsl_gpumem_free_id req = {

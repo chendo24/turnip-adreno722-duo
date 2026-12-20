@@ -1,0 +1,33 @@
+From: Turnip Duo
+Subject: tu/kgsl: handle timestamp poll failures like blocking waits
+
+Keep a zero-timeout check non-blocking. Use the same error mapping as
+the waiting path, record failures in bounded reports and wake
+submission waiters on a lost device. Never retry a lost context.
+
+Generated-by: LLM
+---
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -1434,8 +1434,7 @@
+    };
+ 
+    if (safe_ioctl(device->fd, IOCTL_KGSL_CMDSTREAM_READTIMESTAMP_CTXTID, &read))
+-      return vk_errorf(device, VK_ERROR_UNKNOWN, "KGSL timestamp read failed: context %u, timestamp %u, errno %d (%s)",
+-                       context_id, timestamp, errno, strerror(errno));
++      return kgsl_timestamp_error(device, context_id, timestamp, "read", errno);
+ 
+    return timestamp_cmp(read.timestamp, timestamp) ? VK_SUCCESS : VK_TIMEOUT;
+ }
+@@ -1476,7 +1475,9 @@
+ {
+    uint64_t abs_timeout_ns = os_time_get_absolute_timeout(timeout_ns);
+ 
+-   return wait_timestamp_safe(queue->device, queue->msm_queue_id, fence, abs_timeout_ns);
++   return kgsl_wake_on_device_lost(
++      queue->device, wait_timestamp_safe(queue->device, queue->msm_queue_id,
++                                         fence, abs_timeout_ns));
+ }
+ 
+ static uint32_t
