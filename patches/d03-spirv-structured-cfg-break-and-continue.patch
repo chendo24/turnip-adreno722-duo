@@ -1,0 +1,33 @@
+From: Turnip Duo
+Subject: spirv: fix breaks and continues in nested selections
+
+A later branch could clear the flag that a selection needs a wrapper loop, and
+a continue inside nested selections did not leave every wrapper loop. The
+shader then ran the wrong branch.
+
+Backport of Mesa merge request 47570 by Daniel Schürmann.
+---
+diff --git a/src/compiler/spirv/vtn_structured_cfg.c b/src/compiler/spirv/vtn_structured_cfg.c
+index 9c33567a..91b6dac3 100644
+--- a/src/compiler/spirv/vtn_structured_cfg.c
++++ b/src/compiler/spirv/vtn_structured_cfg.c
+@@ -916,7 +916,7 @@ branch_type_for_successor(struct vtn_builder *b, struct vtn_block *block,
+             pos + 1 == inner->end_pos ||
+             (!has_early_merge && (pos + 1 == second_pos));
+ 
+-         inner->needs_nloop = !natural_exit_from_if;
++         inner->needs_nloop |= !natural_exit_from_if;
+          return vtn_branch_type_if_break;
+       }
+    }
+@@ -1512,7 +1512,9 @@ vtn_emit_control_flow_propagation(struct vtn_builder *b,
+       nir_pop_if(&b->nb, NULL);
+    }
+ 
+-   if (top->needs_break_propagation) {
++   /* A continue must break out of each intervening wrapper loop. */
++   if (top->needs_break_propagation ||
++       (top->needs_continue_propagation && parent_with_nloop != top->innermost_loop)) {
+       vtn_assert(parent_with_nloop->break_var);
+       nir_break_if(&b->nb, nir_load_var(&b->nb, parent_with_nloop->break_var));
+    }

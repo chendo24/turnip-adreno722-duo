@@ -1,0 +1,35 @@
+From: Turnip Duo
+Subject: tu: skip the end-of-pass flush in sysmem without resolves
+
+resolve_attachments is always set for dynamic rendering, so every pass that
+renders directly to memory cleaned the color cache, invalidated the texture
+cache and waited for the GPU to go idle, even if it resolved nothing. Look at
+the attachments themselves.
+
+Backport of Mesa merge request 43714 by Connor Abbott.
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index d29dd236..5dd87d6b 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -2046,7 +2046,20 @@ tu6_emit_sysmem_resolves(struct tu_cmd_buffer *cmd,
+                          struct tu_cs *cs,
+                          const struct tu_subpass *subpass)
+ {
++   /* resolve_attachments is always set for dynamic rendering, even if nothing
++    * is resolved, so look at the attachments themselves.
++    */
++   bool any_resolves = false;
+    if (subpass->resolve_attachments) {
++      for (unsigned i = 0; i < subpass->resolve_count; i++) {
++         if (subpass->resolve_attachments[i].attachment != VK_ATTACHMENT_UNUSED) {
++            any_resolves = true;
++            break;
++         }
++      }
++   }
++
++   if (any_resolves) {
+       /* From the documentation for vkCmdNextSubpass, section 7.4 "Render Pass
+        * Commands":
+        *

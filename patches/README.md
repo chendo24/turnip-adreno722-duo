@@ -73,7 +73,7 @@ BUILD_VERSION=test PATCH_ONLY=1 BUILD_TARGET=glibc bash turnip_builder.sh   # in
 This clones Mesa and applies everything, then stops before downloading the
 NDK or compiling.
 
-## Active patch list (134 applied patches and one read-only guard)
+## Active patch list (144 applied patches and one read-only guard)
 
 | Patch | Purpose |
 |---|---|
@@ -212,3 +212,13 @@ NDK or compiling.
 | `c20-tu-kgsl-submit-storage.patch` | Reserve submission and signal storage before passing command buffers or sparse mappings to KGSL. Release only owned file descriptors. |
 | `c21-vk-park-emulated-timeline-wait-any.patch` | Wake blocking ANY waits on unpublished emulated timeline values. Use kernel-backed waits for fully submitted points. |
 | `c22-tu-a722-queried-color-stores.patch` | Keep single-sample passes with one color target, depth, a stored attachment and a visibility query direct on A722 with nxnative. Include the incoming CCU mode in the existing diagnostic flags. |
+| `d01-tu-skip-sysmem-resolve-flush-without-resolves.patch` | Backport Mesa MR `!43714` (Connor Abbott): skip the cache flush and the wait at the end of a direct render pass that resolves nothing. |
+| `d02-tu-add-up-occlusion-queries-at-pass-end.patch` | Add up the visibility queries of a render pass together at its end (per tile in tiled rendering, and in groups of up to 128), instead of holding back the next draws after every query. |
+| `d03-spirv-structured-cfg-break-and-continue.patch` | Backport Mesa MR `!47570` (Daniel Schürmann): skip the remaining code after a `break` or `continue` in nested `if` and `switch` blocks. Some of it could still run. |
+| `d04-tu-reload-moved-dynamic-descriptor-address.patch` | Reload the address of dynamic descriptors after they move. Fixes a side effect of patch 23 in programs that use storage buffer emulation. |
+| `d05-tu-restore-rb-registers-after-preemption.patch` | Restore `RB_CLEAR_TARGET`, `RB_BUFFER_CNTL` and `RB_CCU_CACHE_CNTL` after another program interrupts a render pass. Based on the analysis and fix by Brian Degenhardt (`bmdhacks`). |
+| `d06-tu-keep-tiling-without-format-list-when-no-swap-exists.patch` | Keep images tiled when the app allows other view formats without listing them, if no format with the same number of bits per pixel needs a component swap. |
+| `d07-fd722-set-sp-chicken-bits-1-bit-13.patch` | Set bit 13 of `SP_CHICKEN_BITS_1` on Adreno 722, as on Adreno 730. The Armada project reported flickering geometry in tiled rendering without it. |
+| `d08-tu-clean-caches-after-a-split-render-pass.patch` | Write the color and depth caches back after a render pass that spans several command buffers. |
+| `d09-tu-reset-early-preambles-at-every-render-pass.patch` | Backport Mesa MR `!42153` (Connor Abbott): reset the early shader preambles at the start of every render pass. |
+| `d10-tu-duo-log-version-15-3.patch` | Report version 15.3 in the game log. The builder warns that this patch made no changes, but it is applied. The check does not look inside files that an earlier patch added. |

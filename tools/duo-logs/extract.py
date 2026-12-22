@@ -33,7 +33,7 @@ EXTRA = {
 # suffix from the launch request, leaving the private app directory out.
 DRIVER = re.compile(
     r"^\[nxlaunch\] env DM_VK_DRIVER=/[^\r\n]*/gpu_drivers/"
-    r"Turnip_Duo_v(15\.(?:1|2(?:\.1|-bot(?:log|fix|depth|probe|sync))))$"
+    r"Turnip_Duo_v(15\.(?:1|2(?:\.1|-bot(?:log|fix|depth|probe|sync))|3))$"
 )
 APP = re.compile(
     r"^\[dm\] \[RED\] vk: GPU (stall|hang|error): ", re.ASCII
@@ -104,7 +104,7 @@ def clean(line):
     driver = DRIVER.fullmatch(line.rstrip("\r\n"))
     if driver:
         return "[Peanuts] selected=" + driver[1]
-    if line.startswith(("[TurnipDuo] v=15.2 ", "[TurnipDuo] v=15.2.1 ")):
+    if line.startswith(("[TurnipDuo] v=15.2 ", "[TurnipDuo] v=15.2.1 ", "[TurnipDuo] v=15.3 ")):
         result = ["[TurnipDuo]", line.split(None, 2)[1]]
         event = False
         for word in line.split()[2:]:

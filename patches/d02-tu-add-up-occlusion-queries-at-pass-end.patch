@@ -1,0 +1,261 @@
+From: Turnip Duo
+Subject: tu: add up occlusion queries at the end of the render pass
+
+The Adreno 722 cannot add up sample counts by itself. The command processor
+waits for the end count of a query and adds the difference to the result. It
+did so at the end of every query, which held back the draws that follow.
+Nothing inside the pass can read the result, so keep a list of the queries
+that ended and add up all of them at the end of the pass. Tiled passes do so
+once per tile.
+
+Generated-by: LLM
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 5dd87d6b..ff327e86 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -3978,8 +3978,12 @@ tu6_tile_render_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+        * subpass, because it's more important to be able to share gmem space
+        * between attachments by storing early, than it is to do IB2 skipping
+        * (which has an effect we struggle to even measure).
++       *
++       * The samples of occlusion queries may be added up at the end of draw_cs
++       * (tu_flush_pending_occlusion_queries()), which must not be skipped.
+        */
+-      if (pass->allow_ib2_skipping) {
++      if (pass->allow_ib2_skipping &&
++          !cmd->state.rp.occlusion_query_count_in_rp) {
+          tu_cs_emit_pkt7(cs, CP_SKIP_IB2_ENABLE_GLOBAL, 1);
+          tu_cs_emit(cs, 0x1);
+          tu_cs_emit_pkt7(cs, CP_SKIP_IB2_ENABLE_LOCAL, 1);
+@@ -4835,6 +4839,8 @@ tu_reset_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer,
+ 
+    cmd_buffer->autotune_ctx.reset(*cmd_buffer->device->autotune);
+ 
++   cmd_buffer->pending_occlusion_query_count = 0;
++
+    for (unsigned i = 0; i < MAX_BIND_POINTS; i++) {
+       memset(&cmd_buffer->descriptors[i].sets, 0, sizeof(cmd_buffer->descriptors[i].sets));
+       if (cmd_buffer->descriptors[i].push_set.layout) {
+@@ -6286,6 +6292,7 @@ tu_EndCommandBuffer(VkCommandBuffer commandBuffer)
+     * command buffers there wouldn't be any unnecessary flushes in between.
+     */
+    if (cmd_buffer->state.pass) {
++      tu_flush_pending_occlusion_queries(cmd_buffer);
+       tu_clean_all_pending(&cmd_buffer->state.renderpass_cache);
+       tu_emit_cache_flush_renderpass<CHIP>(cmd_buffer);
+    }
+@@ -11656,6 +11663,8 @@ tu_CmdEndRenderPass2(VkCommandBuffer commandBuffer,
+ 
+    TU_CALLX(cmd_buffer->device, tu_emit_custom_resolve_end)(cmd_buffer);
+ 
++   tu_flush_pending_occlusion_queries(cmd_buffer);
++
+    tu_cs_end(&cmd_buffer->draw_cs);
+    tu_cs_end(&cmd_buffer->draw_epilogue_cs);
+    TU_CALLX(cmd_buffer->device, tu_cmd_render)(cmd_buffer, fdm_offsets);
+@@ -11677,6 +11686,8 @@ tu_CmdEndRendering2EXT(VkCommandBuffer commandBuffer,
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd_buffer, commandBuffer);
+ 
++   tu_flush_pending_occlusion_queries(cmd_buffer);
++
+    if (cmd_buffer->state.suspending) {
+       cmd_buffer->state.suspended_pass.lrz = cmd_buffer->state.lrz;
+       cmd_buffer->state.suspended_pass.lrz_write_disabled = cmd_buffer->state.rp.lrz_write_disabled;
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index 4b394c14..90a4c4cd 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -754,6 +754,8 @@ struct tu_cb_control_point {
+    uint32_t original_value;
+ };
+ 
++#define TU_MAX_PENDING_OCCLUSION_QUERIES 128
++
+ struct tu_cmd_buffer
+ {
+    struct vk_command_buffer vk;
+@@ -885,6 +887,13 @@ struct tu_cmd_buffer
+    bool vsc_initialized;
+ 
+    bool prev_fsr_is_null;
++
++   /* Slots of the occlusion queries that ended in the current render pass and
++    * whose samples draw_cs still has to add to their results, see
++    * tu_flush_pending_occlusion_queries().
++    */
++   uint32_t pending_occlusion_query_count;
++   uint64_t pending_occlusion_queries[TU_MAX_PENDING_OCCLUSION_QUERIES];
+ };
+ 
+ struct vk_device_dispatch_table;
+diff --git a/src/freedreno/vulkan/tu_query_pool.cc b/src/freedreno/vulkan/tu_query_pool.cc
+index 68687dc2..daa6cb1a 100644
+--- a/src/freedreno/vulkan/tu_query_pool.cc
++++ b/src/freedreno/vulkan/tu_query_pool.cc
+@@ -1510,15 +1510,80 @@ tu_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer,
+ }
+ TU_GENX(tu_CmdBeginQueryIndexedEXT);
+ 
++/* Wait until the GPU has written the end count of the occlusion query slot at
++ * slot_iova.
++ */
++static void
++emit_occlusion_query_wait_end(struct tu_cs *cs, uint64_t slot_iova)
++{
++   tu_cs_emit_pkt7(cs, CP_WAIT_REG_MEM, 6);
++   tu_cs_emit(cs, CP_WAIT_REG_MEM_0_FUNCTION(WRITE_NE) |
++                  CP_WAIT_REG_MEM_0_POLL(POLL_MEMORY));
++   tu_cs_emit_qw(cs, slot_iova + offsetof(struct occlusion_query_slot, end));
++   tu_cs_emit(cs, CP_WAIT_REG_MEM_3_REF(0xffffffff));
++   tu_cs_emit(cs, CP_WAIT_REG_MEM_4_MASK(~0));
++   tu_cs_emit(cs, CP_WAIT_REG_MEM_5_DELAY_LOOP_CYCLES(16));
++}
++
++/* Add the samples counted between the begin and the end count of the occlusion
++ * query slot at slot_iova to its result.
++ */
++static void
++emit_occlusion_query_accumulate(struct tu_cs *cs, uint64_t slot_iova)
++{
++   uint64_t begin_iova = slot_iova + offsetof(struct occlusion_query_slot, begin);
++   uint64_t result_iova = slot_iova + offsetof(struct occlusion_query_slot, result);
++   uint64_t end_iova = slot_iova + offsetof(struct occlusion_query_slot, end);
++
++   /* result (dst) = result (srcA) + end (srcB) - begin (srcC) */
++   tu_cs_emit_pkt7(cs, CP_MEM_TO_MEM, 9);
++   tu_cs_emit(cs, CP_MEM_TO_MEM_0_DOUBLE | CP_MEM_TO_MEM_0_NEG_C);
++   tu_cs_emit_qw(cs, result_iova);
++   tu_cs_emit_qw(cs, result_iova);
++   tu_cs_emit_qw(cs, end_iova);
++   tu_cs_emit_qw(cs, begin_iova);
++}
++
++/* Without has_event_write_sample_count, the CP itself has to wait for the end
++ * count of an occlusion query and add up the samples. Doing that where the
++ * query ends would keep the CP from feeding the draws after it until all draws
++ * before it are done, once for every query. Nothing in a render pass can read
++ * the result, so emit_occlusion_query_pause() only notes the slot, and this
++ * adds up all of them at the end of draw_cs. draw_cs runs once for each tile,
++ * so every tile's samples are still added before the next tile overwrites the
++ * counts. The queries' available bits are set after draw_cs, in
++ * draw_epilogue_cs.
++ */
++void
++tu_flush_pending_occlusion_queries(struct tu_cmd_buffer *cmd)
++{
++   if (!cmd->pending_occlusion_query_count)
++      return;
++
++   struct tu_cs *cs = &cmd->draw_cs;
++
++   for (uint32_t i = 0; i < cmd->pending_occlusion_query_count; i++)
++      emit_occlusion_query_wait_end(cs, cmd->pending_occlusion_queries[i]);
++
++   for (uint32_t i = 0; i < cmd->pending_occlusion_query_count; i++)
++      emit_occlusion_query_accumulate(cs, cmd->pending_occlusion_queries[i]);
++
++   tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
++
++   cmd->pending_occlusion_query_count = 0;
++}
++
+ /* Pause counting samples into the occlusion query slot at slot_iova, closing
+  * the pair that emit_occlusion_query_resume() began, and add the samples
+- * counted between them to the slot's result.
++ * counted between them to the slot's result. With "defer", which needs cs to
++ * be draw_cs, the adding may be left to tu_flush_pending_occlusion_queries().
+  */
+ template <chip CHIP>
+ static void
+ emit_occlusion_query_pause(struct tu_cmd_buffer *cmdbuf,
+                            struct tu_cs *cs,
+-                           uint64_t slot_iova)
++                           uint64_t slot_iova,
++                           bool defer)
+ {
+    /* Pausing happens in a few steps:
+     *    1) Set the slot->end to UINT64_MAX.
+@@ -1530,10 +1595,13 @@ emit_occlusion_query_pause(struct tu_cmd_buffer *cmdbuf,
+     *       slot->result.
+     */
+    uint64_t begin_iova = slot_iova + offsetof(struct occlusion_query_slot, begin);
+-   uint64_t result_iova = slot_iova + offsetof(struct occlusion_query_slot, result);
+    uint64_t end_iova = slot_iova + offsetof(struct occlusion_query_slot, end);
+ 
+    if (!cmdbuf->device->physical_device->info->props.has_event_write_sample_count) {
++      if (defer &&
++          cmdbuf->pending_occlusion_query_count == TU_MAX_PENDING_OCCLUSION_QUERIES)
++         tu_flush_pending_occlusion_queries(cmdbuf);
++
+       tu_cs_emit_pkt7(cs, CP_MEM_WRITE, 4);
+       tu_cs_emit_qw(cs, end_iova);
+       tu_cs_emit_qw(cs, 0xffffffffffffffffull);
+@@ -1555,23 +1623,15 @@ emit_occlusion_query_pause(struct tu_cmd_buffer *cmdbuf,
+          tu_cs_emit(cs, CCU_CLEAN_DEPTH);
+       }
+ 
+-      tu_cs_emit_pkt7(cs, CP_WAIT_REG_MEM, 6);
+-      tu_cs_emit(cs, CP_WAIT_REG_MEM_0_FUNCTION(WRITE_NE) |
+-                     CP_WAIT_REG_MEM_0_POLL(POLL_MEMORY));
+-      tu_cs_emit_qw(cs, end_iova);
+-      tu_cs_emit(cs, CP_WAIT_REG_MEM_3_REF(0xffffffff));
+-      tu_cs_emit(cs, CP_WAIT_REG_MEM_4_MASK(~0));
+-      tu_cs_emit(cs, CP_WAIT_REG_MEM_5_DELAY_LOOP_CYCLES(16));
+-
+-      /* result (dst) = result (srcA) + end (srcB) - begin (srcC) */
+-      tu_cs_emit_pkt7(cs, CP_MEM_TO_MEM, 9);
+-      tu_cs_emit(cs, CP_MEM_TO_MEM_0_DOUBLE | CP_MEM_TO_MEM_0_NEG_C);
+-      tu_cs_emit_qw(cs, result_iova);
+-      tu_cs_emit_qw(cs, result_iova);
+-      tu_cs_emit_qw(cs, end_iova);
+-      tu_cs_emit_qw(cs, begin_iova);
+-
+-      tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
++      if (defer) {
++         assert(cs == &cmdbuf->draw_cs);
++         cmdbuf->pending_occlusion_queries[cmdbuf->pending_occlusion_query_count++] =
++            slot_iova;
++      } else {
++         emit_occlusion_query_wait_end(cs, slot_iova);
++         emit_occlusion_query_accumulate(cs, slot_iova);
++         tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
++      }
+    } else {
+       tu_cs_emit_pkt7(cs, CP_EVENT_WRITE7, 3);
+       tu_cs_emit(cs, CP_EVENT_WRITE7_0(.event = ZPASS_DONE,
+@@ -1600,7 +1660,8 @@ emit_end_occlusion_query(struct tu_cmd_buffer *cmdbuf,
+    struct tu_cs *cs = &cmdbuf->cs;
+    if (cmdbuf->state.pass) {
+       emit_occlusion_query_pause<CHIP>(cmdbuf, &cmdbuf->draw_cs,
+-                                       occlusion_query_slot_iova(pool, query));
++                                       occlusion_query_slot_iova(pool, query),
++                                       true);
+ 
+       /* Technically, queries should be tracked per-subpass, but here we track
+        * at the render pass level to simply the code a bit. This is safe
+@@ -1733,7 +1794,7 @@ tu_occlusion_query_draws_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+ {
+    uint64_t iova = cmd->state.rendering_occlusion_query_iova;
+    if (iova)
+-      emit_occlusion_query_pause<CHIP>(cmd, cs, iova);
++      emit_occlusion_query_pause<CHIP>(cmd, cs, iova, false);
+ }
+ TU_GENX(tu_occlusion_query_draws_end);
+ 
+diff --git a/src/freedreno/vulkan/tu_query_pool.h b/src/freedreno/vulkan/tu_query_pool.h
+index fcf14dbb..e037c1e0 100644
+--- a/src/freedreno/vulkan/tu_query_pool.h
++++ b/src/freedreno/vulkan/tu_query_pool.h
+@@ -83,6 +83,10 @@ template <chip CHIP>
+ void
+ tu_occlusion_query_draws_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs);
+ 
++/* Before ending draw_cs. */
++void
++tu_flush_pending_occlusion_queries(struct tu_cmd_buffer *cmd);
++
+ /* Around executing a secondary. */
+ template <chip CHIP>
+ void

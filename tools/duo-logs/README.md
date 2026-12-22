@@ -44,7 +44,7 @@ The helper reads a file or standard input. It never contacts ADB or an online se
 
 - In summary mode, `pace`, `pipelines` and `screen` show the first and last complete reports available from Peanuts. Each `through` number identifies the last frame in that particular report. The reports run on different schedules. For a GPU stall use `stall frame` to identify the affected frame.
 - The GPU times come from Peanuts, in milliseconds. The pipeline count `skipped_draws_total` is cumulative. It counts individual commands skipped while waiting for pipelines. The screen counts `dropped` and `discarded` cover only the displayed interval. A frame can be presented with some of its draws missing.
-- The launcher shows the selected package when its path is present. The driver prints `v=15.2.1` on its own lines. Older local builds share the `v=15.2` marker.
+- The launcher shows the selected package when its path is present. The driver prints its version, such as `v=15.3`, on its own lines. Older local builds share the `v=15.2` marker.
 - `event=queue` lists the schema, logging level, context ID, whether the engine identified as nxnative, and whether an append-only regular file was available on the emulator's standard error stream.
 - `event=sample` appears on the next successful GPU command after about 15 seconds. A clean device shutdown can write the remaining interval as `event=device-destroy`. An interrupted process can lose that interval. Summary totals cover only the intervals present in the file.
 - `window_cmds` counts successful KGSL GPU commands including split submissions. `max_us` and `max_ib` are independent maxima for wall time in the driver call and the number of indirect command buffers. `submit_33ms` counts calls of at least 33,333,334 ns.

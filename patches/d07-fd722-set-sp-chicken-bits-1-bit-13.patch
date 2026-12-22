@@ -1,0 +1,19 @@
+From: Turnip Duo
+Subject: freedreno: set bit 13 of SP_CHICKEN_BITS_1 on Adreno 722
+
+The Adreno 730 table has this bit and ours had lost it. The Armada project
+reported flickering geometry in tiled rendering on an Adreno 722 without it.
+---
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index ea9d19ca..370b7318 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -1121,7 +1121,7 @@ a722_raw_magic_regs = [
+         [A6XXRegs.REG_A6XX_TPL1_DBG_ECO_CNTL1, 0x00000700],
+ 
+         [A6XXRegs.REG_A6XX_SP_CHICKEN_BITS, 0x00000400],
+-        [A6XXRegs.REG_A7XX_SP_CHICKEN_BITS_1, 0x01400400],
++        [A6XXRegs.REG_A7XX_SP_CHICKEN_BITS_1, 0x01402400],
+         [A6XXRegs.REG_A7XX_SP_CHICKEN_BITS_2, 0x00000010],
+         [A6XXRegs.REG_A7XX_SP_CHICKEN_BITS_3, 0x00000000],
+ 

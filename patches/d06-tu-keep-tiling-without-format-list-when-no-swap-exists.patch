@@ -1,0 +1,82 @@
+From: Turnip Duo
+Subject: tu: keep tiling without a format list when no swap exists
+
+An image that can be viewed in another format became linear if the app gave no
+list of formats, because one of them could need a component swap. No format of
+8, 64 or 128 bits per texel or block has one, so keep those images tiled.
+
+Generated-by: LLM
+---
+diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
+index c4c826ae..f53e7f92 100644
+--- a/src/freedreno/vulkan/tu_formats.cc
++++ b/src/freedreno/vulkan/tu_formats.cc
+@@ -112,13 +112,27 @@ tu_is_r8g8_compatible(enum pipe_format format)
+ }
+ 
+ bool
+-tu6_format_list_has_swaps(const VkImageFormatListCreateInfo *fmt_list)
++tu6_format_list_has_swaps(VkFormat format,
++                          const VkImageFormatListCreateInfo *fmt_list)
+ {
+    /* If there's no format list, then the app may reinterpret to any compatible
+-    * format, and presumably one would have the swap set.
++    * format, and presumably one would have the swap set. No format of 8, 64 or
++    * 128 bits has one, and those are also all the formats that a view of a
++    * block-compressed image can have.
+     */
+-   if (!fmt_list || !fmt_list->viewFormatCount)
+-      return true;
++   if (!fmt_list || !fmt_list->viewFormatCount) {
++      if (vk_format_get_ycbcr_info(format))
++         return true;
++
++      switch (vk_format_get_blocksizebits(format)) {
++      case 8:
++      case 64:
++      case 128:
++         return false;
++      default:
++         return true;
++      }
++   }
+ 
+    for (uint32_t i = 0; i < fmt_list->viewFormatCount; i++) {
+       enum pipe_format format =
+@@ -190,7 +204,7 @@ tu6_mutable_format_list_forces_linear(const struct fd_dev_info *info,
+ 
+    return tu6_format_list_reinterprets_r8g8_r16(
+              vk_format_to_pipe_format(format), fmt_list) ||
+-          tu6_format_list_has_swaps(fmt_list);
++          tu6_format_list_has_swaps(format, fmt_list);
+ }
+ 
+ bool
+diff --git a/src/freedreno/vulkan/tu_formats.h b/src/freedreno/vulkan/tu_formats.h
+index 69a42840..f402c2a4 100644
+--- a/src/freedreno/vulkan/tu_formats.h
++++ b/src/freedreno/vulkan/tu_formats.h
+@@ -32,7 +32,8 @@ struct tu_native_format tu6_format_texture(enum pipe_format format, enum a6xx_ti
+ bool tu6_mutable_format_list_ubwc_compatible(const struct fd_dev_info *info,
+                                              const VkImageFormatListCreateInfo *fmt_list);
+ 
+-bool tu6_format_list_has_swaps(const VkImageFormatListCreateInfo *fmt_list);
++bool tu6_format_list_has_swaps(VkFormat format,
++                               const VkImageFormatListCreateInfo *fmt_list);
+ 
+ bool tu6_format_list_reinterprets_r8g8_r16(
+    enum pipe_format format, const VkImageFormatListCreateInfo *fmt_list);
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index 8153abf0..a17b0484 100644
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -676,7 +676,8 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+             }
+ 
+             bool r8g8_r16 = tu6_format_list_reinterprets_r8g8_r16(vk_format_to_pipe_format(image->vk.format), fmt_list);
+-            bool fmt_list_has_swaps = tu6_format_list_has_swaps(fmt_list);
++            bool fmt_list_has_swaps =
++               tu6_format_list_has_swaps(image->vk.format, fmt_list);
+ 
+             if (r8g8_r16 || fmt_list_has_swaps) {
+                ubwc_enabled = false;

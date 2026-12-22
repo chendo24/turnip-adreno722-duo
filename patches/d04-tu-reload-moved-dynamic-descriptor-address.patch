@@ -1,0 +1,43 @@
+From: Turnip Duo
+Subject: tu: reload the address of moved dynamic descriptors
+
+Binding the same set with another dynamic offset writes the dynamic
+descriptors to a new address. Shaders that load descriptors through the
+addresses in their constants kept the old one since patch 23 skips unchanged
+sets.
+
+Generated-by: LLM
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index ff327e86..d5028fb2 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -5365,6 +5365,17 @@ tu_dirty_desc_sets(struct tu_cmd_buffer *cmd,
+    }
+ }
+ 
++/* Out of line to keep the control flow of tu_bind_descriptor_sets(), and with
++ * it the function's execution profile.
++ */
++static void ATTRIBUTE_NOINLINE
++tu_dirty_moved_dynamic_set(struct tu_cmd_buffer *cmd,
++                           bool uses_bindless_base_addrs)
++{
++   if (uses_bindless_base_addrs)
++      cmd->state.dirty |= TU_CMD_DIRTY_SHADER_CONSTS;
++}
++
+ template <chip CHIP>
+ static void
+ tu_bind_descriptor_sets(struct tu_cmd_buffer *cmd,
+@@ -5629,6 +5640,10 @@ tu_bind_descriptor_sets(struct tu_cmd_buffer *cmd,
+          descriptors_state->dynamic_desc_uploaded_size =
+             descriptors_state->max_dynamic_offset_size;
+          sets_changed = true;
++         /* Shaders that load descriptors through the sets' addresses in their
++          * constants also need the new address of the reserved set.
++          */
++         tu_dirty_moved_dynamic_set(cmd, uses_bindless_base_addrs);
+       }
+    }
+ 

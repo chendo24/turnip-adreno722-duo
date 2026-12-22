@@ -1,0 +1,16 @@
+From: Turnip Duo
+Subject: tu/duo: report version 15.3 in the game log
+---
+diff --git a/src/freedreno/vulkan/tu_duo_log.cc b/src/freedreno/vulkan/tu_duo_log.cc
+index bebc02e8..1246a7d9 100644
+--- a/src/freedreno/vulkan/tu_duo_log.cc
++++ b/src/freedreno/vulkan/tu_duo_log.cc
+@@ -40,7 +40,7 @@ duo_line(tu_device *dev, bool fault, const char *fmt, ...)
+    char line[480];
+    auto &log = dev->duo;
+    const uint64_t now = os_time_get_nano();
+-   int n = snprintf(line, sizeof(line), "[TurnipDuo] v=15.2.1 t_ms=%" PRIu64 " ",
++   int n = snprintf(line, sizeof(line), "[TurnipDuo] v=15.3 t_ms=%" PRIu64 " ",
+                     (now - log.born) / 1000000);
+    if (n > 0 && n < (int)sizeof(line) - 2) {
+       va_list ap;
