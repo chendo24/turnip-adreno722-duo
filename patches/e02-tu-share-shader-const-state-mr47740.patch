@@ -1,0 +1,160 @@
+From: Artem Peshkov <slimstalker@gmail.com>
+Subject: [PATCH] tu: share shader constant state across pipelines (MR !47740, 17a9f745)
+
+Backport Mesa MR !47740 (commit 17a9f745db30) rebased cleanly onto Turnip Duo
+v15.3 (including Patch c02 tu-plan-graphics-constants.patch).
+
+Point tu_program_descriptor_linkage at each referenced shader/variant's
+const_state and tu_const_state instead of copying 6 stages per pipeline, and
+store const char * pointers to variant->blake3_str. Shrinks
+tu_graphics_pipeline from ~11.5 KiB to ~2.7 KiB (-76%) and
+tu_compute_pipeline from ~9.9 KiB to ~1.1 KiB (-89%).
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 8293e5f..b21550e 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -9160,15 +9160,18 @@ tu_emit_consts(struct tu_cmd_buffer *cmd, bool compute)
+       u_foreach_bit(type, cmd->state.program->user_const_stages) {
+          const struct tu_program_descriptor_linkage *link =
+             &cmd->state.program->link[type];
+-         tu6_emit_per_stage_push_consts(&cs, &link->tu_const_state,
+-                                        &link->const_state,
++         if (!link->const_state)
++            continue;
++
++         tu6_emit_per_stage_push_consts(&cs, link->tu_const_state,
++                                        link->const_state,
+                                         static_cast<mesa_shader_stage>(type),
+                                         cmd->push_constants);
+-         tu_emit_inline_ubo(&cs, &link->tu_const_state,
+-                            &link->const_state, link->constlen,
++         tu_emit_inline_ubo(&cs, link->tu_const_state,
++                            link->const_state, link->constlen,
+                             static_cast<mesa_shader_stage>(type), descriptors);
+-         tu_emit_bindless_base_addresses(&cs, &link->tu_const_state,
+-                                         &link->const_state,
++         tu_emit_bindless_base_addresses(&cs, link->tu_const_state,
++                                         link->const_state,
+                                          static_cast<mesa_shader_stage>(type),
+                                          descriptors);
+       }
+@@ -9418,7 +9421,7 @@ fs_params_offset(struct tu_cmd_buffer *cmd)
+ {
+    const struct tu_program_descriptor_linkage *link =
+       &cmd->state.program->link[MESA_SHADER_FRAGMENT];
+-   const struct ir3_const_state *const_state = &link->const_state;
++   const struct ir3_const_state *const_state = link->const_state;
+ 
+    if (const_state->num_driver_params <= IR3_DP_FS_DYNAMIC)
+       return 0;
+@@ -9437,7 +9440,7 @@ fs_params_size(struct tu_cmd_buffer *cmd)
+ {
+    const struct tu_program_descriptor_linkage *link =
+       &cmd->state.program->link[MESA_SHADER_FRAGMENT];
+-   const struct ir3_const_state *const_state = &link->const_state;
++   const struct ir3_const_state *const_state = link->const_state;
+ 
+    return DIV_ROUND_UP(const_state->num_driver_params - IR3_DP_FS_DYNAMIC, 4);
+ }
+@@ -10240,7 +10243,7 @@ vs_params_offset(struct tu_cmd_buffer *cmd)
+ {
+    const struct tu_program_descriptor_linkage *link =
+       &cmd->state.program->link[MESA_SHADER_VERTEX];
+-   const struct ir3_const_state *const_state = &link->const_state;
++   const struct ir3_const_state *const_state = link->const_state;
+ 
+    uint32_t param_offset =
+       const_state->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4;
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index 3fc4fb9..344e58d 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -1243,7 +1243,7 @@ tu6_emit_patch_control_points(struct tu_cs *cs,
+    struct tu_device *dev = cs->device;
+ 
+    tu6_emit_vs_params(cs,
+-                      &program->link[MESA_SHADER_VERTEX].const_state,
++                      program->link[MESA_SHADER_VERTEX].const_state,
+                       program->link[MESA_SHADER_VERTEX].constlen,
+                       vs->variant->output_size,
+                       patch_control_points);
+@@ -1263,7 +1263,7 @@ tu6_emit_patch_control_points(struct tu_cs *cs,
+    };
+ 
+    const struct ir3_const_state *hs_const =
+-      &program->link[MESA_SHADER_TESS_CTRL].const_state;
++      program->link[MESA_SHADER_TESS_CTRL].const_state;
+    unsigned hs_constlen = program->link[MESA_SHADER_TESS_CTRL].constlen;
+    tu6_emit_const(cs, CP_LOAD_STATE6_GEOM, TU_CONSTS_PRIMITIVE_PARAM,
+                   hs_const, hs_constlen, SB6_HS_SHADER, 0,
+@@ -2708,11 +2708,11 @@ tu_pipeline_builder_parse_layout(struct tu_pipeline_builder *builder,
+ 
+ static void
+ tu_pipeline_set_linkage(struct tu_program_descriptor_linkage *link,
+-                        struct tu_const_state *const_state,
++                        const struct tu_const_state *const_state,
+                         const struct ir3_shader_variant *v)
+ {
+-   link->const_state = *ir3_const_state(v);
+-   link->tu_const_state = *const_state;
++   link->const_state = ir3_const_state(v);
++   link->tu_const_state = const_state;
+    link->constlen = v->constlen;
+ }
+ 
+@@ -2754,17 +2754,13 @@ tu_emit_program_state(struct tu_cs *sub_cs,
+                   shaders[stage]->dynamic_descriptor_sizes[i];
+             }
+          }
+-
+-         if (variants[stage]) {
+-            memcpy(prog->stage_blake3[stage], variants[stage]->blake3_str,
+-                   sizeof(variants[stage]->blake3_str));
+-         }
+       }
+    }
+ 
+    prog->user_const_dwords = 0;
+    prog->user_const_stages = 0;
+    for (unsigned i = 0; i < ARRAY_SIZE(variants); i++) {
++      prog->stage_blake3[i] = variants[i] ? variants[i]->blake3_str : "";
+       if (!variants[i])
+          continue;
+ 
+@@ -2775,7 +2771,7 @@ tu_emit_program_state(struct tu_cs *sub_cs,
+       if (i <= MESA_SHADER_FRAGMENT) {
+          const auto &props = dev->physical_device->info->props;
+          const uint32_t dwords = tu6_user_consts_size(
+-            &prog->link[i].tu_const_state, props.load_inline_uniforms_via_preamble_ldgk,
++            prog->link[i].tu_const_state, props.load_inline_uniforms_via_preamble_ldgk,
+             props.load_shader_consts_via_preamble);
+          if (dwords) {
+             prog->user_const_dwords += dwords;
+diff --git a/src/freedreno/vulkan/tu_pipeline.h b/src/freedreno/vulkan/tu_pipeline.h
+index c7a2b68..58e36dd 100644
+--- a/src/freedreno/vulkan/tu_pipeline.h
++++ b/src/freedreno/vulkan/tu_pipeline.h
+@@ -99,11 +99,11 @@ tu_push_consts_type(const struct tu_pipeline_layout *layout,
+ 
+ struct tu_program_descriptor_linkage
+ {
+-   struct ir3_const_state const_state;
++   const struct ir3_const_state *const_state;
+ 
+    uint32_t constlen;
+ 
+-   struct tu_const_state tu_const_state;
++   const struct tu_const_state *tu_const_state;
+ };
+ 
+ /* Only the completed graphics pipeline knows its output interface. */
+@@ -169,7 +169,7 @@ struct tu_program_state
+ 
+       struct tu_program_descriptor_linkage link[MESA_SHADER_STAGES];
+ 
+-      char stage_blake3[MESA_SHADER_STAGES][BLAKE3_HEX_LEN];
++      const char *stage_blake3[MESA_SHADER_STAGES];
+ 
+       unsigned dynamic_descriptor_offsets[TU_MAX_API_SETS];
+ 

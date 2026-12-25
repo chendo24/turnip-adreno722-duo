@@ -1,0 +1,165 @@
+From: Turnip Duo v15.4 (A/B T2-1 scoped)
+Subject: [PATCH] tu/autotune: driconf-scoped A722 draw-replay cost and SETTLE for PCSX2/ARMSX2/Dolphin
+
+Scoped alternative to ab_t2_1_autotune_replay_settle.patch: gates calibrated
+A722 draw-replay cost (1800 * draws * (bins - 1)) and 1-in-32 SETTLE sampling
+behind driconf tu_a722_replay_settle (TU_A722_REPLAY_SETTLE=0|1 and
+TU_AUTOTUNE_REPLAY_K overrides), enabled for ^(PCSX2|ARMSX2) and
+^Dolphin Emulator$ only.
+
+Reads TU_A722_REPLAY_SETTLE and TU_AUTOTUNE_REPLAY_K once in tu_autotune::tu_autotune()
+and caches is_a722 / a722_replay_settle / a722_replay_k on struct tu_autotune so
+non-matching workloads incur zero getenv() overhead on the render-pass hot path.
+---
+diff --git a/src/freedreno/vulkan/00-turnip-defaults.conf b/src/freedreno/vulkan/00-turnip-defaults.conf
+index e6e536a..a7e3763 100644
+--- a/src/freedreno/vulkan/00-turnip-defaults.conf
++++ b/src/freedreno/vulkan/00-turnip-defaults.conf
+@@ -80,6 +80,12 @@
+                  ARMSX2 also relies on driver-side feedback-loop flushing. -->
+             <option name="tu_threaded_submit" value="true" />
+             <option name="tu_feedback_loop_flush" value="true" />
++            <option name="tu_a722_replay_settle" value="true" />
++        </engine>
++        <engine engine_name_match="^Dolphin Emulator$">
++            <!-- High-draw color+depth EFB passes on Adreno 722 benefit from
++                 calibrated draw-replay cost and 1-in-32 SETTLE sampling. -->
++            <option name="tu_a722_replay_settle" value="true" />
+         </engine>
+         <engine engine_name_match="^(ARMSX3|RPCS3)$">
+             <!-- ARMSX3/RPCS3 records async texture uploads on a second
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index bfacb83..e3b0d95 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -1309,17 +1309,18 @@ struct tu_autotune::rp_history {
+          return false;
+       }
+ 
+-      /* Throttle steady-state ZPASS_DONE sampling to 1 out of every 4 frames
+-       * once converged (>= 6 updates) so settled passes avoid 75% of per-tile /
+-       * per-submit sample-counter sync and rp_entry BO overhead. Workload shifts
+-       * immediately resume sampling via check_workload_shift().
++      /* Throttle steady-state ZPASS_DONE sampling once converged (>= 6 updates).
++       * When a722_replay_settle is enabled, use bmdhacks SETTLE cadence (1-in-32)
++       * instead of 1-in-4. Workload shifts immediately resume sampling via
++       * check_workload_shift().
+        */
+-      bool should_skip_sampling_steady()
++      bool should_skip_sampling_steady(bool settle_32)
+       {
+          if (samples_count.load(std::memory_order_relaxed) < 6u)
+             return false;
+ 
+-         return (skip_counter.fetch_add(1, std::memory_order_relaxed) & 3u) != 0u;
++         const uint32_t mask = settle_32 ? 31u : 3u;
++         return (skip_counter.fetch_add(1, std::memory_order_relaxed) & mask) != 0u;
+       }
+ 
+       render_mode get_optimal_mode(rp_history &history,
+@@ -1331,7 +1332,9 @@ struct tu_autotune::rp_history {
+                                    uint32_t tile_count,
+                                    bool has_subpass_fence,
+                                    bool has_gmem_input_att,
+-                                   bool small_draw_candidate)
++                                   bool small_draw_candidate,
++                                   bool a722_replay_settle,
++                                   uint32_t a722_replay_k)
+       {
+          uint32_t pass_pixel_count = calc_pass_pixel_count(cmd_state);
+ 
+@@ -1424,6 +1427,16 @@ struct tu_autotune::rp_history {
+              */
+             uint64_t replay_cost = static_cast<uint64_t>(tile_count) * 256u;
+             const uint64_t draws = rp_state->drawcall_count;
++            if (unlikely(a722_replay_settle)) {
++               /* Calibrated A722 draw-replay cost (bmdhacks c572a52ee7 /
++                * d2ff1e7139): charge a722_replay_k (default 1800) B per draw
++                * per replayed bin (bins - 1, 0 for 1-bin passes), cached once
++                * at tu_autotune init from TU_AUTOTUNE_REPLAY_K.
++                */
++               const uint64_t replayed_bins =
++                  tile_count > 1 ? static_cast<uint64_t>(tile_count - 1) : 0u;
++               replay_cost = replayed_bins * static_cast<uint64_t>(a722_replay_k);
++            }
+             if (small_draw_candidate && tile_count > 1 && draws >= 128 &&
+                 rp_state->vertex_count && rp_state->vertex_count <= draws * 6 &&
+                 rp_state->drawcall_bandwidth_per_sample_sum == draws * 4 &&
+@@ -2137,6 +2150,16 @@ tu_autotune::tu_autotune(struct tu_device *device, VkResult &result)
+     : device(device), supported_mod_flags(get_supported_mod_flags(device)), active_config(get_env_config()),
+       rp_histories(std::make_unique<rp_histories_t>()), approx_now_ns(os_time_get_nano())
+ {
++   is_a722 = device->physical_device->dev_id.chip_id == 0x43020100;
++   a722_replay_settle =
++      is_a722 &&
++      debug_get_bool_option("TU_A722_REPLAY_SETTLE",
++                            device->instance->drirc.misc.a722_replay_settle);
++   if (a722_replay_settle) {
++      int64_t replay_k_opt = debug_get_num_option("TU_AUTOTUNE_REPLAY_K", 1800);
++      a722_replay_k = replay_k_opt > 0 ? static_cast<uint32_t>(replay_k_opt) : 0u;
++   }
++
+    tu_bo_suballocator_init(&suballoc, device, 128 * 1024, TU_BO_ALLOC_INTERNAL_RESOURCE, "autotune_suballoc");
+ 
+    if (supports_preempt_latency_tracking()) {
+@@ -2375,7 +2398,7 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+     * reads the framebuffer. Use its recorded input-read barrier below.
+     */
+    const bool small_draw_candidate =
+-      (uint32_t)device->compiler->dev_id->chip_id == 0x43020100 &&
++      is_a722 &&
+       (pass == &cmd_buffer->dynamic_pass ||
+        (pass->subpass_count == 1 && !pass->subpasses[0].input_count));
+    const uint32_t tile_count =
+@@ -2594,10 +2617,11 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+       workload_shifted = history.bandwidth.check_workload_shift(cmd_state, rp_state, pass_pixel_count);
+       if (!always_sample && !workload_shifted &&
+           !config.test(mod_flag::PREEMPT_OPTIMIZE) &&
+-          history.bandwidth.should_skip_sampling_steady()) {
++          history.bandwidth.should_skip_sampling_steady(a722_replay_settle)) {
+          return history.bandwidth.get_optimal_mode(
+             history, cmd_state, pass, framebuffer, rp_state, small_gmem, tile_count,
+-            device->physical_device->info->props.has_subpass_fence, has_gmem_input_att, small_draw_candidate);
++            device->physical_device->info->props.has_subpass_fence, has_gmem_input_att,
++            small_draw_candidate, a722_replay_settle, a722_replay_k);
+       }
+    }
+ 
+@@ -2625,7 +2649,8 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+    if (config.is_enabled(algorithm::BANDWIDTH))
+       return history.bandwidth.get_optimal_mode(
+          history, cmd_state, pass, framebuffer, rp_state, small_gmem, tile_count,
+-         device->physical_device->info->props.has_subpass_fence, has_gmem_input_att, small_draw_candidate);
++         device->physical_device->info->props.has_subpass_fence, has_gmem_input_att,
++         small_draw_candidate, a722_replay_settle, a722_replay_k);
+ 
+    return default_mode;
+ }
+diff --git a/src/freedreno/vulkan/tu_autotune.h b/src/freedreno/vulkan/tu_autotune.h
+index 0f55367..5d01d07 100644
+--- a/src/freedreno/vulkan/tu_autotune.h
++++ b/src/freedreno/vulkan/tu_autotune.h
+@@ -38,6 +38,9 @@ struct tu_autotune {
+    union PACKED packed_config_t;
+ 
+    uint32_t supported_mod_flags;
++   bool is_a722 = false;
++   bool a722_replay_settle = false;
++   uint32_t a722_replay_k = 1800;
+ 
+    /* Allows for thread-safe access to the configurations. */
+    struct atomic_config_t {
+diff --git a/src/freedreno/vulkan/tu_drirc_gen.py b/src/freedreno/vulkan/tu_drirc_gen.py
+index fa79732..50a5f02 100644
+--- a/src/freedreno/vulkan/tu_drirc_gen.py
++++ b/src/freedreno/vulkan/tu_drirc_gen.py
+@@ -126,6 +126,9 @@ def declare_options():
+         B("tu_allow_mutable_rgba8_tiling", False,
+           "Keep TILE6_3 tiling (and UBWC for R8G8B8A8_UNORM/SRGB) on mutable 32-bpp R8G8B8A8 images without VkImageFormatListCreateInfo when views stay WZYX-swapped",
+           c_name="allow_mutable_rgba8_tiling"),
++        B("tu_a722_replay_settle", False,
++          "Use calibrated A722 autotuner draw-replay cost (1800 * draws * (bins - 1)) and 1-in-32 steady sampling",
++          c_name="a722_replay_settle"),
+ 
+         I("tu_override_graphics_shader_version", 0, 0, 255,
+           "Override graphics shader version to force recompilation when TU_BUILD_ID_OVERRIDE is enabled.",

@@ -1,0 +1,56 @@
+From: Turnip Duo v15.4
+Subject: [PATCH] tu: extend A722 compile_queue worker to melonDS and PPSSPP without library_stages
+
+Split Patch 70's device->compile_queue allocation from Patches 85/89's
+device->library_stages in tu_CreateDevice() so "melonDS" and "PPSSPP" on
+Adreno 722 (0x43020100) get parallel VS+FS stage compilation while keeping
+device->library_stages (speculative cold-start module translation & GPL stage
+sharing) strictly "nxnative"-only.
+---
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index af4fb4c..3820117 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3473,21 +3473,31 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+ 
+    device->vis_stream_count = 0;
+ 
+-   /* nxnative serializes full pipelines behind a compile gate. Use one
+-    * additional worker for independent stages with the default allocator.
++   /* nxnative serializes full pipelines behind a compile gate; melonDS builds
++    * 52 monolithic startup pipelines serially and PPSSPP compiles single-pair
++    * mid-frame misses on one thread. Use one additional worker for independent
++    * stages with the default allocator on A722. Keep library_stages (Patches
++    * 85/89 cross-cache GPL stage reuse & cold-start preview translation)
++    * strictly nxnative-only.
+     */
+    {
+       const char *engine = device->instance->vk.app_info.engine_name;
+-      if (!pAllocator && engine && !strcmp(engine, "nxnative") &&
++      if (!pAllocator && engine &&
+           (uint32_t)device->compiler->dev_id->chip_id == 0x43020100) {
+-         auto *queue = static_cast<struct util_queue *>(calloc(1, sizeof(struct util_queue)));
+-         if (queue && util_queue_init(queue, "tu-stage", 1, 1, 0, NULL))
+-            device->compile_queue = queue;
+-         else
+-            free(queue);
+-         /* Keep cache sharing independent of worker availability. */
+-         device->library_stages = static_cast<tu_device::tu_library_stages *>(
+-            calloc(1, sizeof(*device->library_stages)));
++         const bool is_nxnative = !strcmp(engine, "nxnative");
++         if (is_nxnative || !strcmp(engine, "melonDS") ||
++             !strcmp(engine, "PPSSPP")) {
++            auto *queue = static_cast<struct util_queue *>(calloc(1, sizeof(struct util_queue)));
++            if (queue && util_queue_init(queue, "tu-stage", 1, 1, 0, NULL))
++               device->compile_queue = queue;
++            else
++               free(queue);
++         }
++         if (is_nxnative) {
++            /* Keep cache sharing independent of worker availability. */
++            device->library_stages = static_cast<tu_device::tu_library_stages *>(
++               calloc(1, sizeof(*device->library_stages)));
++         }
+       }
+    }
+ 

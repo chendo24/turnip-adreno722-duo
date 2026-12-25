@@ -1,0 +1,185 @@
+From: Turnip Duo
+Subject: [PATCH] tu/a722: harden nxnative occlusion-queried render passes
+
+Close two Adreno 722 nxnative exposure amplifiers observed in BOTW's
+long occlusion-queried end-of-frame submits (sys=97 gmem=1 oq=98):
+
+1. Relax tile_count > 1 to tile_count >= 1 in c13 (queried depth-only
+   store) and c22 (queried 1-color + depth store) so 1-tile queried
+   slices (e.g. 576x324/640x360 D32 or 288x162/320x180 color+depth on
+   928 KiB usable A722 GMEM) do not slip into GMEM and flip CCU mode
+   mid-submit. MRT, color-only (e.g. PN1 1080p post/HUD), input,
+   feedback, and non-nxnative passes remain untouched.
+2. Restore the pre-d01 end-of-pass CCU/UCHE flush and WFI in
+   tu6_emit_sysmem_resolves() solely on A722 (0x43020100) nxnative
+   occlusion-queried SYSMEM passes, preventing cross-pass 3D draw
+   overlap while preserving d02's intra-pass OQ batching and keeping
+   d01 active on all non-queried passes and all other engines.
+3. Cache device->is_a722_nxnative once in tu_CreateDevice() so hot
+   render-pass paths avoid per-pass strcmp() checks.
+---
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index df3377a..d562f34 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -517,6 +517,7 @@ struct tu_device
+    struct tu_autotune *autotune;
+ 
+    bool a6xx_use_legacy_indirect_draws;
++   bool is_a722_nxnative;
+ 
+    struct breadcrumbs_context *breadcrumbs_ctx;
+ 
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index f3adf22..ccc7c84 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3492,9 +3492,12 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+     */
+    {
+       const char *engine = device->instance->vk.app_info.engine_name;
+-      if (!pAllocator && engine &&
+-          (uint32_t)device->compiler->dev_id->chip_id == 0x43020100) {
+-         const bool is_nxnative = !strcmp(engine, "nxnative");
++      const bool is_a722 =
++         (uint32_t)device->physical_device->dev_id.chip_id == 0x43020100;
++      const bool is_nxnative = engine && !strcmp(engine, "nxnative");
++      device->is_a722_nxnative = is_a722 && is_nxnative;
++
++      if (!pAllocator && engine && is_a722) {
+          if (is_nxnative || !strcmp(engine, "melonDS") ||
+              !strcmp(engine, "PPSSPP")) {
+             auto *queue = static_cast<struct util_queue *>(calloc(1, sizeof(struct util_queue)));
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index e3b0d95..785235b 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -2456,14 +2456,15 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+    }
+ 
+    /* On A722, nxnative slices depth rendering into query-bearing
+-    * passes. A small slice already runs in sysmem. A larger slice may
+-    * switch to tiled rendering and replay the query and LRZ setup for
+-    * every tile just to spill depth and reload it for another slice.
++    * passes. Even a 1-tile queried depth slice (e.g. 576x324 or 640x360
++    * D32 on 928 KiB usable GMEM) can slip into GMEM and trigger a
++    * GMEM-to-SYSMEM CCU transition inside an occlusion-queried submit.
+     * Keep these single-target depth stores in the direct path. Avoid
+     * affecting transient depth, color passes, MSAA, attachment reads,
+     * feedback and applications with a different engine.
+     */
+-   if (small_gmem && small_draw_candidate && tile_count > 1 &&
++   if (small_gmem && small_draw_candidate && tile_count >= 1 &&
++       device->is_a722_nxnative &&
+        config.is_enabled(algorithm::BANDWIDTH) && !config.test(mod_flag::BIG_GMEM) &&
+        pass->attachment_count == 1 && pass->subpass_count == 1 &&
+        pass->subpasses[0].color_count == 0 &&
+@@ -2472,18 +2473,17 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+        !has_gmem_input_att && !has_transient_msaa_resolve &&
+        pass->attachments[0].samples == VK_SAMPLE_COUNT_1_BIT &&
+        pass->attachments[0].store && !pass->attachments[0].will_be_resolved) {
+-      const char *engine = device->instance->vk.app_info.engine_name;
+-      if (engine && !strcmp(engine, "nxnative"))
+-         return forced("A722 queried depth store", render_mode::SYSMEM);
++      return forced("A722 queried depth store", render_mode::SYSMEM);
+    }
+ 
+    /* The same query stream can alternate between stored color/depth
+-    * slices and direct draws. A single tiled slice requires per-tile
+-    * replay and a CCU mode change on the next direct slice. On A722
+-    * cover one color target with depth. Keep MRT, color-only, input,
+-    * feedback and multisample passes on the ordinary path.
++    * slices and direct draws. Keep single-sample one-color-plus-depth
++    * queried stores (including 1-tile slices such as 288x162/320x180)
++    * in direct mode on A722. Keep MRT, color-only, input, feedback and
++    * multisample passes on the ordinary path.
+     */
+-   if (small_gmem && small_draw_candidate && tile_count > 1 &&
++   if (small_gmem && small_draw_candidate && tile_count >= 1 &&
++       device->is_a722_nxnative &&
+        config.is_enabled(algorithm::BANDWIDTH) && !config.test(mod_flag::BIG_GMEM) &&
+        rp_state->occlusion_query_count_in_rp && pass->subpass_count == 1 &&
+        pass->attachment_count == 2 && pass->subpasses[0].color_count == 1 &&
+@@ -2491,18 +2491,15 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+        !has_gmem_input_att &&
+        !has_transient_msaa_resolve && !pass->subpasses[0].feedback_loop_color &&
+        !pass->subpasses[0].feedback_loop_ds && !pass->subpasses[0].feedback_invalidate) {
+-      const char *engine = device->instance->vk.app_info.engine_name;
+-      if (engine && !strcmp(engine, "nxnative")) {
+-         bool stored = false, single_sample = true;
+-         for (uint32_t i = 0; i < pass->attachment_count; ++i) {
+-            const auto &att = pass->attachments[i];
+-            stored |= att.store;
+-            single_sample &= att.samples == VK_SAMPLE_COUNT_1_BIT &&
+-                             !att.will_be_resolved;
+-         }
+-         if (stored && single_sample)
+-            return forced("A722 queried color store", render_mode::SYSMEM);
++      bool stored = false, single_sample = true;
++      for (uint32_t i = 0; i < pass->attachment_count; ++i) {
++         const auto &att = pass->attachments[i];
++         stored |= att.store;
++         single_sample &= att.samples == VK_SAMPLE_COUNT_1_BIT &&
++                          !att.will_be_resolved;
+       }
++      if (stored && single_sample)
++         return forced("A722 queried color store", render_mode::SYSMEM);
+    }
+ 
+    bool tune_small_a722 = false;
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 4a226a3..e619f76 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -2078,7 +2078,18 @@ tu6_emit_sysmem_resolves(struct tu_cmd_buffer *cmd,
+       }
+    }
+ 
+-   if (any_resolves) {
++   /* On Adreno 722 running nxnative, keep the pre-d01 end-of-pass CCU/UCHE
++    * flush and WFI on occlusion-queried SYSMEM passes so draws from one
++    * queried pass drain before the next pass enters sysmem setup. Preserves
++    * d02's intra-pass OQ batching and keeps d01 active on non-queried passes
++    * and all other engines.
++    */
++   const bool queried_sysmem_flush =
++      CHIP == A7XX && !any_resolves &&
++      cmd->device->is_a722_nxnative &&
++      cmd->state.rp.occlusion_query_count_in_rp;
++
++   if (any_resolves || queried_sysmem_flush) {
+       /* From the documentation for vkCmdNextSubpass, section 7.4 "Render Pass
+        * Commands":
+        *
+@@ -2101,7 +2112,7 @@ tu6_emit_sysmem_resolves(struct tu_cmd_buffer *cmd,
+        * last sentence and the fact that we're in sysmem mode.
+        */
+       tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_CLEAN_COLOR);
+-      if (subpass->resolve_depth_stencil)
++      if (any_resolves && subpass->resolve_depth_stencil)
+          tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_CLEAN_DEPTH);
+ 
+       tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_INVALIDATE);
+@@ -2109,14 +2120,16 @@ tu6_emit_sysmem_resolves(struct tu_cmd_buffer *cmd,
+       /* Wait for the flushes to land before using the 2D engine */
+       tu_cs_emit_wfi(cs);
+ 
+-      for (unsigned i = 0; i < subpass->resolve_count; i++) {
+-         uint32_t a = subpass->resolve_attachments[i].attachment;
+-         if (a == VK_ATTACHMENT_UNUSED)
+-            continue;
++      if (any_resolves) {
++         for (unsigned i = 0; i < subpass->resolve_count; i++) {
++            uint32_t a = subpass->resolve_attachments[i].attachment;
++            if (a == VK_ATTACHMENT_UNUSED)
++               continue;
+ 
+-         uint32_t gmem_a = tu_subpass_get_attachment_to_resolve(subpass, i);
++            uint32_t gmem_a = tu_subpass_get_attachment_to_resolve(subpass, i);
+ 
+-         tu6_emit_sysmem_resolve<CHIP>(cmd, cs, subpass->multiview_mask, a, gmem_a);
++            tu6_emit_sysmem_resolve<CHIP>(cmd, cs, subpass->multiview_mask, a, gmem_a);
++         }
+       }
+    }
+ }

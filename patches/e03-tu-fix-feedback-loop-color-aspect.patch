@@ -1,0 +1,24 @@
+From: Turnip Duo v15.4
+Subject: [PATCH] tu: mask a06/b01 feedback-loop flush to VK_IMAGE_ASPECT_COLOR_BIT
+
+tu6_draw_common() tested (dynamic_feedback_loops | pipeline_feedback_loops) != 0
+when emitting TU_CMD_FLAG_CCU_CLEAN_COLOR | TU_CMD_FLAG_CACHE_INVALIDATE |
+TU_CMD_FLAG_WAIT_FOR_IDLE, wrongly firing a color CCU clean + WFI on depth-only
+feedback loops (VK_IMAGE_ASPECT_DEPTH_BIT). Mask with VK_IMAGE_ASPECT_COLOR_BIT.
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index b21550e..920465a 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -9927,8 +9927,9 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+             cmd->vk.dynamic_graphics_state.feedback_loops;
+       }
+ 
+-      if (unlikely((cmd->state.dynamic_feedback_loops |
+-                    cmd->state.pipeline_feedback_loops) != 0))
++      if (unlikely(((cmd->state.dynamic_feedback_loops |
++                     cmd->state.pipeline_feedback_loops) &
++                    VK_IMAGE_ASPECT_COLOR_BIT) != 0))
+          cmd->state.renderpass_cache.flush_bits |=
+             TU_CMD_FLAG_CCU_CLEAN_COLOR | TU_CMD_FLAG_CACHE_INVALIDATE |
+             TU_CMD_FLAG_WAIT_FOR_IDLE;

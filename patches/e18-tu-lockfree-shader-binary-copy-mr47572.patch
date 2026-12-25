@@ -1,0 +1,643 @@
+From: Danylo Piliaiev <dpiliaiev@igalia.com>
+Subject: [PATCH] tu: 4-slot pipeline suballocator pool and lock-free shader binary copy (MR !47572)
+
+Backport Mesa MR !47572 commits 5775319f (4-slot tu_suballoc_pool with
+guaranteed tail reclaim) and b7f3f23c34 (reserve binary space under the slot
+lock, emit draw state + trim, then memcpy shader binaries outside the lock).
+Keeps device->pipeline_mutex intact for Patch 69/76 stage_cache and preserves
+Patch a22's size==0 skip for A7XX compute pipelines.
+---
+diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
+index f4c301d..fefec56 100644
+--- a/src/freedreno/vulkan/tu_cs.cc
++++ b/src/freedreno/vulkan/tu_cs.cc
+@@ -173,6 +173,53 @@ tu_cs_init_suballoc(struct tu_cs *cs, struct tu_device *device,
+    cs->cur_bo_iova = suballoc_bo->bo->iova;
+ }
+ 
++/**
++ * Reserve max_size dwords. The suballocator stays locked until
++ * tu_cs_suballoc_end() so we can return any unused space.
++ */
++VkResult
++tu_cs_suballoc_begin(struct tu_cs *cs,
++                     struct tu_device *device,
++                     struct tu_suballoc_pool *pool,
++                     uint32_t max_size,
++                     struct tu_suballoc_bo *bo,
++                     struct tu_suballoc_pool_entry **entry)
++{
++   *entry = tu_suballoc_pool_lock(pool);
++   VkResult result = tu_suballoc_bo_alloc(bo, &(*entry)->suballoc, max_size * sizeof(uint32_t), 128);
++   if (result != VK_SUCCESS) {
++      tu_suballoc_pool_unlock(*entry);
++      return result;
++   }
++
++   tu_cs_init_suballoc(cs, device, bo);
++   return VK_SUCCESS;
++}
++
++/**
++ * Return unused space before another thread can allocate from this BO.
++ */
++void
++tu_cs_suballoc_end(struct tu_cs *cs, struct tu_suballoc_bo *bo, struct tu_suballoc_pool_entry *entry)
++{
++   uint32_t *start = static_cast<uint32_t *>(tu_suballoc_bo_map(bo));
++   assert(cs->cur >= start && cs->cur <= cs->end);
++   uint32_t size = (cs->cur - start) * sizeof(uint32_t);
++
++   if (likely(!cs->device->vk.memory_trace_data.is_enabled) && cs->status == VK_SUCCESS)
++      tu_suballoc_bo_trim(&entry->suballoc, bo, size);
++   cs->end = cs->cur;
++
++   if (size == 0) {
++      tu_cs_finish(cs);
++      memset(cs, 0, sizeof(*cs));
++      tu_suballoc_bo_free(&entry->suballoc, bo);
++      memset(bo, 0, sizeof(*bo));
++   }
++
++   tu_suballoc_pool_unlock(entry);
++}
++
+ /* Streams double their BOs up to the hardware IB limit. Only at that
+  * plateau will the next overflow repeatedly request another full BO.
+  * Retain at most one such BO locally and four per device (16 MiB).
+diff --git a/src/freedreno/vulkan/tu_cs.h b/src/freedreno/vulkan/tu_cs.h
+index 0670226..e97d152 100644
+--- a/src/freedreno/vulkan/tu_cs.h
++++ b/src/freedreno/vulkan/tu_cs.h
+@@ -263,6 +263,20 @@ void
+ tu_cs_init_suballoc(struct tu_cs *cs, struct tu_device *device,
+                     struct tu_suballoc_bo *bo);
+ 
++struct tu_suballoc_pool;
++struct tu_suballoc_pool_entry;
++
++VkResult
++tu_cs_suballoc_begin(struct tu_cs *cs,
++                     struct tu_device *device,
++                     struct tu_suballoc_pool *pool,
++                     uint32_t max_size,
++                     struct tu_suballoc_bo *bo,
++                     struct tu_suballoc_pool_entry **entry);
++
++void
++tu_cs_suballoc_end(struct tu_cs *cs, struct tu_suballoc_bo *bo, struct tu_suballoc_pool_entry *entry);
++
+ void
+ tu_cs_bo_pool_init(struct tu_device *dev);
+ 
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 3820117..aa7a218 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3244,7 +3244,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+    if (device->vk.enabled_features.customBorderColors)
+       global_size += TU_BORDER_COLOR_COUNT * sizeof(struct bcolor_entry);
+ 
+-   tu_bo_suballocator_init(
++   tu_suballoc_pool_init(
+       &device->pipeline_suballoc, device, 512 * 1024,
+       static_cast<enum tu_bo_alloc_flags>(TU_BO_ALLOC_GPU_READ_ONLY |
+                                           TU_BO_ALLOC_ALLOW_DUMP |
+@@ -3557,9 +3557,10 @@ fail_null_accel_struct:
+ fail_global_bo_map:
+    TU_RMV(resource_destroy, device, device->global_bo);
+    tu_bo_finish(device, device->global_bo);
++fail_global_bo:
++   tu_suballoc_pool_finish(&device->pipeline_suballoc);
+    vk_free(&device->vk.alloc, device->submit_bo_list);
+    util_dynarray_fini(&device->dump_bo_list);
+-fail_global_bo:
+    if (physical_device->has_set_iova)
+       util_vma_heap_finish(&device->vma);
+ fail_free_zombie_vma:
+@@ -3717,7 +3718,7 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+ 
+    fd_perfcntr_state_free(device->perfcntrs);
+ 
+-   tu_bo_suballocator_finish(&device->pipeline_suballoc);
++   tu_suballoc_pool_finish(&device->pipeline_suballoc);
+    tu_bo_suballocator_finish(&device->kgsl_profiling_suballoc);
+    tu_bo_suballocator_finish(&device->event_suballoc);
+    tu_bo_suballocator_finish(&device->vis_stream_suballocator);
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index d5c912e..df3377a 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -385,10 +385,10 @@ struct tu_device
+ 
+    uint32_t implicit_sync_bo_count;
+ 
+-   /* Device-global BO suballocator for reducing BO management overhead for
+-    * (read-only) pipeline state.  Synchronized by pipeline_mutex.
++   /* Pipelines and shaders share read-only BOs via a multi-slot pool.
++    * pipeline_mutex remains for stage_cache serialization.
+     */
+-   struct tu_suballocator pipeline_suballoc;
++   struct tu_suballoc_pool pipeline_suballoc;
+    mtx_t pipeline_mutex;
+ 
+    /* KGSL requires a small chunk of GPU mem to retrieve raw GPU time on
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index 344e58d..8eadd08 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -1479,12 +1479,46 @@ set_combined_state(struct tu_pipeline_builder *builder,
+ 
+ #define TU6_EMIT_VERTEX_INPUT_MAX_DWORDS (MAX_VERTEX_ATTRIBS * 2 + 1)
+ 
++VkResult
++tu_pipeline_cs_begin(struct tu_device *dev,
++                     struct tu_cs *cs,
++                     struct tu_suballoc_bo *bo,
++                     uint32_t max_size,
++                     struct tu_suballoc_pool_entry **entry)
++{
++   /* Pipelines can outlive their cache, so the device owns the pool.
++    * The cache does not synchronize pipeline destruction.
++    */
++   return tu_cs_suballoc_begin(cs, dev, &dev->pipeline_suballoc, max_size, bo, entry);
++}
++
++void
++tu_pipeline_cs_end(struct tu_cs *cs, struct tu_suballoc_bo *bo, struct tu_suballoc_pool_entry *entry)
++{
++   struct tu_device *dev = cs->device;
++   tu_cs_suballoc_end(cs, bo, entry);
++   if (bo->bo)
++      TU_RMV(cmd_buffer_suballoc_bo_create, dev, bo);
++}
++
++void
++tu_pipeline_cs_free(struct tu_device *dev, struct tu_cs *cs, struct tu_suballoc_bo *bo)
++{
++   tu_cs_finish(cs);
++
++   if (bo->bo) {
++      TU_RMV(resource_destroy, dev, bo);
++      tu_suballoc_pool_free(&dev->pipeline_suballoc, bo);
++   }
++}
++
+ static VkResult
+ tu_pipeline_allocate_cs(struct tu_device *dev,
+                         struct tu_pipeline *pipeline,
+                         struct tu_pipeline_layout *layout,
+                         struct tu_pipeline_builder *builder,
+-                        const struct ir3_shader_variant *compute)
++                        const struct ir3_shader_variant *compute,
++                        struct tu_suballoc_pool_entry **entry)
+ {
+    uint32_t size = 0;
+ 
+@@ -1506,48 +1540,12 @@ tu_pipeline_allocate_cs(struct tu_device *dev,
+       size = tu6_load_state_size(pipeline, layout);
+    }
+ 
+-   if (size == 0)
++   if (size == 0) {
++      *entry = NULL;
+       return VK_SUCCESS;
++   }
+ 
+-   /* Allocate the space for the pipeline out of the device's RO suballocator.
+-    *
+-    * Sub-allocating BOs saves memory and also kernel overhead in refcounting of
+-    * BOs at exec time.
+-    *
+-    * The pipeline cache would seem like a natural place to stick the
+-    * suballocator, except that it is not guaranteed to outlive the pipelines
+-    * created from it, so you can't store any long-lived state there, and you
+-    * can't use its EXTERNALLY_SYNCHRONIZED flag to avoid atomics because
+-    * pipeline destroy isn't synchronized by the cache.
+-    */
+-   mtx_lock(&dev->pipeline_mutex);
+-   VkResult result = tu_suballoc_bo_alloc(&pipeline->bo, &dev->pipeline_suballoc,
+-                                          size * 4, 128);
+-   mtx_unlock(&dev->pipeline_mutex);
+-   if (result != VK_SUCCESS)
+-      return result;
+-
+-   TU_RMV(cmd_buffer_suballoc_bo_create, dev, &pipeline->bo);
+-   tu_cs_init_suballoc(&pipeline->cs, dev, &pipeline->bo);
+-
+-   return VK_SUCCESS;
+-}
+-
+-static void
+-tu_pipeline_trim_cs(struct tu_device *dev, struct tu_pipeline *pipeline)
+-{
+-   if (unlikely(dev->vk.memory_trace_data.is_enabled) ||
+-       pipeline->cs.status != VK_SUCCESS || !pipeline->bo.bo)
+-      return;
+-
+-   uint32_t *start = static_cast<uint32_t *>(tu_suballoc_bo_map(&pipeline->bo));
+-   assert(pipeline->cs.cur >= start && pipeline->cs.cur <= pipeline->cs.end);
+-   uint32_t used = (pipeline->cs.cur - start) * sizeof(uint32_t);
+-   pipeline->cs.end = pipeline->cs.cur;
+-
+-   mtx_lock(&dev->pipeline_mutex);
+-   tu_suballoc_bo_trim(&dev->pipeline_suballoc, &pipeline->bo, used);
+-   mtx_unlock(&dev->pipeline_mutex);
++   return tu_pipeline_cs_begin(dev, &pipeline->cs, &pipeline->bo, size, entry);
+ }
+ 
+ static void
+@@ -4981,13 +4979,7 @@ tu_pipeline_finish(struct tu_pipeline *pipeline,
+                    struct tu_device *dev,
+                    const VkAllocationCallbacks *alloc)
+ {
+-   tu_cs_finish(&pipeline->cs);
+-   if (pipeline->bo.bo)
+-      TU_RMV(resource_destroy, dev, &pipeline->bo);
+-
+-   mtx_lock(&dev->pipeline_mutex);
+-   tu_suballoc_bo_free(&dev->pipeline_suballoc, &pipeline->bo);
+-   mtx_unlock(&dev->pipeline_mutex);
++   tu_pipeline_cs_free(dev, &pipeline->cs, &pipeline->bo);
+ 
+    if (pipeline->type == TU_PIPELINE_GRAPHICS_LIB) {
+       struct tu_graphics_lib_pipeline *library =
+@@ -5091,8 +5083,9 @@ tu_pipeline_builder_build(struct tu_pipeline_builder *builder,
+       }
+    }
+ 
++   struct tu_suballoc_pool_entry *suballoc = NULL;
+    result = tu_pipeline_allocate_cs(builder->device, *pipeline,
+-                                    &builder->layout, builder, NULL);
++                                    &builder->layout, builder, NULL, &suballoc);
+    if (result != VK_SUCCESS) {
+       tu_pipeline_finish(*pipeline, builder->device, builder->alloc);
+       vk_object_free(&builder->device->vk, builder->alloc, *pipeline);
+@@ -5130,7 +5123,8 @@ tu_pipeline_builder_build(struct tu_pipeline_builder *builder,
+    }
+ 
+    tu_pipeline_builder_emit_state<CHIP>(builder, *pipeline);
+-   tu_pipeline_trim_cs(builder->device, *pipeline);
++   if (suballoc)
++      tu_pipeline_cs_end(&(*pipeline)->cs, &(*pipeline)->bo, suballoc);
+ 
+    if ((*pipeline)->type == TU_PIPELINE_GRAPHICS_LIB) {
+       struct tu_graphics_lib_pipeline *library =
+@@ -5596,7 +5590,9 @@ tu_compute_pipeline_create(VkDevice device,
+    tu_pipeline_set_linkage(&pipeline->base.program.link[MESA_SHADER_COMPUTE],
+                            &shader->const_state, v);
+ 
+-   result = tu_pipeline_allocate_cs(dev, &pipeline->base, layout, NULL, v);
++   struct tu_suballoc_pool_entry *suballoc;
++   suballoc = NULL;
++   result = tu_pipeline_allocate_cs(dev, &pipeline->base, layout, NULL, v, &suballoc);
+    if (result != VK_SUCCESS)
+       goto fail;
+ 
+@@ -5605,8 +5601,9 @@ tu_compute_pipeline_create(VkDevice device,
+ 
+    if (CHIP == A6XX) {
+       tu6_emit_load_state(dev, &pipeline->base, layout);
+-      tu_pipeline_trim_cs(dev, &pipeline->base);
+    }
++   if (suballoc)
++      tu_pipeline_cs_end(&pipeline->base.cs, &pipeline->base.bo, suballoc);
+ 
+    tu_append_executable(&pipeline->base, v, nir_initial_disasm);
+ 
+diff --git a/src/freedreno/vulkan/tu_pipeline.h b/src/freedreno/vulkan/tu_pipeline.h
+index 58e36dd..60a225e 100644
+--- a/src/freedreno/vulkan/tu_pipeline.h
++++ b/src/freedreno/vulkan/tu_pipeline.h
+@@ -361,6 +361,19 @@ TU_DECL_PIPELINE_DOWNCAST(graphics, TU_PIPELINE_GRAPHICS)
+ TU_DECL_PIPELINE_DOWNCAST(graphics_lib, TU_PIPELINE_GRAPHICS_LIB)
+ TU_DECL_PIPELINE_DOWNCAST(compute, TU_PIPELINE_COMPUTE)
+ 
++VkResult
++tu_pipeline_cs_begin(struct tu_device *dev,
++                     struct tu_cs *cs,
++                     struct tu_suballoc_bo *bo,
++                     uint32_t max_size,
++                     struct tu_suballoc_pool_entry **entry);
++
++void
++tu_pipeline_cs_end(struct tu_cs *cs, struct tu_suballoc_bo *bo, struct tu_suballoc_pool_entry *entry);
++
++void
++tu_pipeline_cs_free(struct tu_device *dev, struct tu_cs *cs, struct tu_suballoc_bo *bo);
++
+ VkOffset2D tu_fdm_per_bin_offset(VkExtent2D frag_area, VkRect2D bin,
+                                  VkOffset2D common_bin_offset);
+ 
+diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
+index 0d2c4ac..edf4814 100644
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -3558,26 +3558,6 @@ tu_setup_pvtmem(struct tu_device *dev,
+    return VK_SUCCESS;
+ }
+ 
+-static uint64_t
+-tu_upload_variant(struct tu_cs *cs,
+-                  const struct ir3_shader_variant *variant)
+-{
+-   struct tu_cs_memory memory;
+-
+-   if (!variant)
+-      return 0;
+-
+-   /* this expects to get enough alignment because shaders are allocated first
+-    * and total size is always aligned correctly
+-    * note: an assert in tu6_emit_xs_config validates the alignment
+-    */
+-   if (tu_cs_alloc(cs, variant->info.size / 4, 1, &memory) != VK_SUCCESS)
+-      return 0;
+-
+-   memcpy(memory.map, variant->bin, variant->info.size);
+-   return memory.iova;
+-}
+-
+ static VkResult
+ tu_upload_shader(struct tu_device *dev,
+                  struct tu_shader *shader)
+@@ -3600,7 +3580,18 @@ tu_upload_shader(struct tu_device *dev,
+    const unsigned xs_size = 128;
+    const unsigned vpc_size = TU6_EMIT_VPC_MAX_DWORDS;
+ 
+-   for (auto& variant : {v, binning, safe_const, safe_const_binning}) {
++   struct variant_binary {
++      const ir3_shader_variant *variant;
++      tu_cs_memory memory;
++   };
++   variant_binary draw = {v};
++   variant_binary binning_binary = {binning};
++   variant_binary safe = {safe_const};
++   variant_binary safe_binning = {safe_const_binning};
++   variant_binary *const binaries[] = {&draw, &binning_binary, &safe, &safe_binning};
++
++   for (const variant_binary *binary : binaries) {
++      const ir3_shader_variant *variant = binary->variant;
+       if (variant) {
+          size += xs_size + tu_xs_get_additional_cs_size_dwords(variant);
+          size += variant->info.size / 4;
+@@ -3614,14 +3605,6 @@ tu_upload_shader(struct tu_device *dev,
+          size += vpc_size;
+    }
+ 
+-   mtx_lock(&dev->pipeline_mutex);
+-   VkResult result = tu_suballoc_bo_alloc(&shader->bo, &dev->pipeline_suballoc,
+-                                          size * 4, 128);
+-   mtx_unlock(&dev->pipeline_mutex);
+-
+-   if (result != VK_SUCCESS)
+-      return result;
+-
+    uint32_t pvtmem_size = v->pvtmem_size;
+    bool per_wave = v->pvtmem_per_wave;
+ 
+@@ -3651,21 +3634,34 @@ tu_upload_shader(struct tu_device *dev,
+ 
+    struct tu_pvtmem_config pvtmem_config;
+ 
+-   result = tu_setup_pvtmem(dev, shader, &pvtmem_config, pvtmem_size, per_wave);
+-   if (result != VK_SUCCESS) {
+-      mtx_lock(&dev->pipeline_mutex);
+-      tu_suballoc_bo_free(&dev->pipeline_suballoc, &shader->bo);
+-      mtx_unlock(&dev->pipeline_mutex);
++   VkResult result = tu_setup_pvtmem(dev, shader, &pvtmem_config, pvtmem_size, per_wave);
++   if (result != VK_SUCCESS)
+       return result;
+-   }
+ 
+-   TU_RMV(cmd_buffer_suballoc_bo_create, dev, &shader->bo);
+-   tu_cs_init_suballoc(&shader->cs, dev, &shader->bo);
++   struct tu_suballoc_pool_entry *suballoc;
++   result = tu_pipeline_cs_begin(dev, &shader->cs, &shader->bo, size, &suballoc);
++   if (result == VK_SUCCESS) {
++      /* Draw state needs the GPU addresses before we can release the lock. */
++      for (variant_binary *binary : binaries) {
++         if (!binary->variant)
++            continue;
++
++         result = tu_cs_alloc(&shader->cs, binary->variant->info.size / 4, 1, &binary->memory);
++         if (result != VK_SUCCESS) {
++            tu_pipeline_cs_end(&shader->cs, &shader->bo, suballoc);
++            tu_pipeline_cs_free(dev, &shader->cs, &shader->bo);
++            break;
++         }
++      }
++   }
+ 
+-   uint64_t iova = tu_upload_variant(&shader->cs, v);
+-   uint64_t binning_iova = tu_upload_variant(&shader->cs, binning);
+-   uint64_t safe_const_iova = tu_upload_variant(&shader->cs, safe_const);
+-   uint64_t safe_const_binning_iova = tu_upload_variant(&shader->cs, safe_const_binning);
++   if (result != VK_SUCCESS) {
++      if (shader->pvtmem_bo) {
++         tu_bo_finish(dev, shader->pvtmem_bo);
++         shader->pvtmem_bo = NULL;
++      }
++      return result;
++   }
+ 
+    struct tu_cs sub_cs;
+    tu_cs_begin_sub_stream(&shader->cs, xs_size +
+@@ -3679,7 +3675,7 @@ tu_upload_shader(struct tu_device *dev,
+ 
+    TU_CALLX(dev, tu6_emit_variant)(
+       &sub_cs, shader->variant->type, shader->variant, &pvtmem_config,
+-      hw_view_mask, iova);
++      hw_view_mask, draw.memory.iova);
+    shader->state = tu_cs_end_draw_state(&shader->cs, &sub_cs);
+ 
+    if (safe_const) {
+@@ -3687,7 +3683,7 @@ tu_upload_shader(struct tu_device *dev,
+                              tu_xs_get_additional_cs_size_dwords(safe_const), &sub_cs);
+       TU_CALLX(dev, tu6_emit_variant)(
+          &sub_cs, v->type, safe_const, &pvtmem_config, hw_view_mask,
+-         safe_const_iova);
++         safe.memory.iova);
+       shader->safe_const_state = tu_cs_end_draw_state(&shader->cs, &sub_cs);
+    }
+ 
+@@ -3696,7 +3692,7 @@ tu_upload_shader(struct tu_device *dev,
+                              tu_xs_get_additional_cs_size_dwords(binning), &sub_cs);
+       TU_CALLX(dev, tu6_emit_variant)(
+          &sub_cs, v->type, binning, &pvtmem_config, hw_view_mask,
+-         binning_iova);
++         binning_binary.memory.iova);
+       /* emit an empty VPC */
+       TU_CALLX(dev, tu6_emit_vpc)(&sub_cs, binning, NULL, NULL, NULL, NULL);
+       shader->binning_state = tu_cs_end_draw_state(&shader->cs, &sub_cs);
+@@ -3707,7 +3703,7 @@ tu_upload_shader(struct tu_device *dev,
+          tu_xs_get_additional_cs_size_dwords(safe_const_binning), &sub_cs);
+       TU_CALLX(dev, tu6_emit_variant)(
+          &sub_cs, v->type, safe_const_binning, &pvtmem_config, hw_view_mask,
+-         safe_const_binning_iova);
++         safe_binning.memory.iova);
+       /* emit an empty VPC */
+       TU_CALLX(dev, tu6_emit_vpc)(&sub_cs, safe_const_binning, NULL, NULL, NULL, NULL);
+       shader->safe_const_binning_state = tu_cs_end_draw_state(&shader->cs, &sub_cs);
+@@ -3731,15 +3727,11 @@ tu_upload_shader(struct tu_device *dev,
+       }
+    }
+ 
+-   if (likely(!dev->vk.memory_trace_data.is_enabled) &&
+-       shader->cs.status == VK_SUCCESS && shader->bo.bo) {
+-      uint32_t *start = static_cast<uint32_t *>(tu_suballoc_bo_map(&shader->bo));
+-      assert(shader->cs.cur >= start && shader->cs.cur <= shader->cs.end);
+-      uint32_t used = (shader->cs.cur - start) * sizeof(uint32_t);
+-      shader->cs.end = shader->cs.cur;
+-      mtx_lock(&dev->pipeline_mutex);
+-      tu_suballoc_bo_trim(&dev->pipeline_suballoc, &shader->bo, used);
+-      mtx_unlock(&dev->pipeline_mutex);
++   tu_pipeline_cs_end(&shader->cs, &shader->bo, suballoc);
++
++   for (const variant_binary *binary : binaries) {
++      if (binary->variant)
++         memcpy(binary->memory.map, binary->variant->bin, binary->variant->info.size);
+    }
+ 
+    return VK_SUCCESS;
+@@ -5134,25 +5126,20 @@ tu_empty_shader_create(struct tu_device *dev,
+    if (!shader)
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+ 
+-   mtx_lock(&dev->pipeline_mutex);
+-   VkResult result = tu_suballoc_bo_alloc(&shader->bo, &dev->pipeline_suballoc,
+-                                          32 * 4, 128);
+-   mtx_unlock(&dev->pipeline_mutex);
+-
++   struct tu_suballoc_pool_entry *suballoc;
++   VkResult result = tu_pipeline_cs_begin(dev, &shader->cs, &shader->bo, 32, &suballoc);
+    if (result != VK_SUCCESS) {
+       vk_free(&dev->vk.alloc, shader);
+       return result;
+    }
+ 
+-   TU_RMV(cmd_buffer_suballoc_bo_create, dev, &shader->bo);
+-   tu_cs_init_suballoc(&shader->cs, dev, &shader->bo);
+-
+    struct tu_pvtmem_config pvtmem_config = { };
+ 
+    struct tu_cs sub_cs;
+    tu_cs_begin_sub_stream(&shader->cs, 32, &sub_cs);
+    TU_CALLX(dev, tu6_emit_variant)(&sub_cs, stage, NULL, &pvtmem_config, 0, 0);
+    shader->state = tu_cs_end_draw_state(&shader->cs, &sub_cs);
++   tu_pipeline_cs_end(&shader->cs, &shader->bo, suballoc);
+ 
+    *shader_out = shader;
+    return VK_SUCCESS;
+@@ -5242,12 +5229,7 @@ void
+ tu_shader_destroy(struct tu_device *dev,
+                   struct tu_shader *shader)
+ {
+-   tu_cs_finish(&shader->cs);
+-   TU_RMV(resource_destroy, dev, &shader->bo);
+-
+-   mtx_lock(&dev->pipeline_mutex);
+-   tu_suballoc_bo_free(&dev->pipeline_suballoc, &shader->bo);
+-   mtx_unlock(&dev->pipeline_mutex);
++   tu_pipeline_cs_free(dev, &shader->cs, &shader->bo);
+ 
+    if (shader->pvtmem_bo)
+       tu_bo_finish(dev, shader->pvtmem_bo);
+diff --git a/src/freedreno/vulkan/tu_suballoc.cc b/src/freedreno/vulkan/tu_suballoc.cc
+index fd338de..18d832b 100644
+--- a/src/freedreno/vulkan/tu_suballoc.cc
++++ b/src/freedreno/vulkan/tu_suballoc.cc
+@@ -170,3 +170,51 @@ tu_suballoc_bo_map(struct tu_suballoc_bo *bo)
+ {
+    return static_cast<char *>(bo->bo->map) + (bo->iova - bo->bo->iova);
+ }
++
++void
++tu_suballoc_pool_init(struct tu_suballoc_pool *pool,
++                      struct tu_device *dev,
++                      uint32_t default_size,
++                      enum tu_bo_alloc_flags flags,
++                      const char *name)
++{
++   memset(pool, 0, sizeof(*pool));
++   for (unsigned i = 0; i < TU_SUBALLOC_POOL_SIZE; i++) {
++      tu_bo_suballocator_init(&pool->entries[i].suballoc, dev, default_size, flags, name);
++      mtx_init(&pool->entries[i].lock, mtx_plain);
++   }
++}
++
++void
++tu_suballoc_pool_finish(struct tu_suballoc_pool *pool)
++{
++   for (unsigned i = 0; i < TU_SUBALLOC_POOL_SIZE; i++) {
++      tu_bo_suballocator_finish(&pool->entries[i].suballoc);
++      mtx_destroy(&pool->entries[i].lock);
++   }
++}
++
++/* If all entries are busy, spread waiters across the pool. */
++struct tu_suballoc_pool_entry *
++tu_suballoc_pool_lock(struct tu_suballoc_pool *pool)
++{
++   for (unsigned i = 0; i < TU_SUBALLOC_POOL_SIZE; i++) {
++      if (mtx_trylock(&pool->entries[i].lock) == thrd_success)
++         return &pool->entries[i];
++   }
++
++   unsigned i = p_atomic_inc_return(&pool->next) % TU_SUBALLOC_POOL_SIZE;
++   mtx_lock(&pool->entries[i].lock);
++   return &pool->entries[i];
++}
++
++/* Freeing drops a BO reference or caches the last one. Neither operation
++ * needs the original suballocator.
++ */
++void
++tu_suballoc_pool_free(struct tu_suballoc_pool *pool, struct tu_suballoc_bo *bo)
++{
++   struct tu_suballoc_pool_entry *entry = tu_suballoc_pool_lock(pool);
++   tu_suballoc_bo_free(&entry->suballoc, bo);
++   tu_suballoc_pool_unlock(entry);
++}
+diff --git a/src/freedreno/vulkan/tu_suballoc.h b/src/freedreno/vulkan/tu_suballoc.h
+index 3d8dfdb..d1e1403 100644
+--- a/src/freedreno/vulkan/tu_suballoc.h
++++ b/src/freedreno/vulkan/tu_suballoc.h
+@@ -65,4 +65,38 @@ tu_suballoc_bo_trim(struct tu_suballocator *suballoc,
+ void
+ tu_suballoc_bo_free(struct tu_suballocator *suballoc, struct tu_suballoc_bo *bo);
+ 
++/* Separate locks let several threads emit pipeline state in parallel. */
++static constexpr unsigned TU_SUBALLOC_POOL_SIZE = 4;
++
++struct tu_suballoc_pool_entry {
++   struct tu_suballocator suballoc;
++   mtx_t lock;
++};
++
++struct tu_suballoc_pool {
++   struct tu_suballoc_pool_entry entries[TU_SUBALLOC_POOL_SIZE];
++   uint32_t next;
++};
++
++void
++tu_suballoc_pool_init(struct tu_suballoc_pool *pool,
++                      struct tu_device *dev,
++                      uint32_t default_size,
++                      enum tu_bo_alloc_flags flags,
++                      const char *name);
++void
++tu_suballoc_pool_finish(struct tu_suballoc_pool *pool);
++
++struct tu_suballoc_pool_entry *
++tu_suballoc_pool_lock(struct tu_suballoc_pool *pool);
++
++static inline void
++tu_suballoc_pool_unlock(struct tu_suballoc_pool_entry *entry)
++{
++   mtx_unlock(&entry->lock);
++}
++
++void
++tu_suballoc_pool_free(struct tu_suballoc_pool *pool, struct tu_suballoc_bo *bo);
++
+ #endif /* TU_SUBALLOC_H */

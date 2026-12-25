@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """FD722 (Retroid Pocket Duo, chip_id 0x43020100): read-only invariant guard.
 
-Runs after 56-fd722-blob.py and fails the build if the FD722, a7xx_gen1, or
-a7xx_base blocks in src/freedreno/common/freedreno_devices.py drift from the
-hardware parameters and critical A7xx gen1 silicon invariants for Adreno 722:
+Runs after 56-fd722-blob.py and fails the build if the FD722, a722_raw_magic_regs,
+a7xx_gen1, or a7xx_base blocks in src/freedreno/common/freedreno_devices.py drift
+from the hardware parameters and critical A7xx gen1 silicon invariants for Adreno 722:
 
   FD722 block:
     gmem_size = 1024 * 1024
     num_ccu = 2                  (2 CCUs / 2 SPs; 1 causes spilling corruption)
-    tile_align_w = 64
+    tile_align_w = 32            (Mesa MR !47662 b374f8b63e: 32x16 GMEM tiles)
     tile_align_h = 16
     cs_shared_mem_size = 32 * 1024 (matches OEM blob maxComputeSharedMemorySize)
     raw_magic_regs = a722_raw_magic_regs
+    has_bv = False               (Mesa MR !47662 65dba12a48: no separate BV pipe)
     enable_tp_ubwc_flag_hint = False
     QCTDD11168486 = True         (early-preamble ldc.k c256+ sync quirk)
+
+  a722_raw_magic_regs table:
+    REG_A6XX_RB_RBP_CNTL = 0x0   (matches Duo 512.800.73 blob & a730/a740 tables)
 
   a7xx_gen1 block:
     max_desc_prefetches_fs = 4
@@ -40,12 +44,17 @@ DEVICES_PY = "src/freedreno/common/freedreno_devices.py"
 EXPECT_FD722 = (
     ("gmem_size", r"gmem_size\s*=\s*1024\s*\*\s*1024\s*,", "gmem_size = 1024 * 1024"),
     ("num_ccu", r"num_ccu\s*=\s*2\s*,", "num_ccu = 2"),
-    ("tile_align_w", r"tile_align_w\s*=\s*64\s*,", "tile_align_w = 64"),
+    ("tile_align_w", r"tile_align_w\s*=\s*32\s*,", "tile_align_w = 32"),
     ("tile_align_h", r"tile_align_h\s*=\s*16\s*,", "tile_align_h = 16"),
     ("cs_shared_mem_size", r"cs_shared_mem_size\s*=\s*32\s*\*\s*1024\s*,", "cs_shared_mem_size = 32 * 1024"),
     ("raw_magic_regs", r"raw_magic_regs\s*=\s*a722_raw_magic_regs\s*,", "raw_magic_regs = a722_raw_magic_regs"),
+    ("has_bv", r"has_bv\s*=\s*False\b", "has_bv = False"),
     ("enable_tp_ubwc_flag_hint", r"enable_tp_ubwc_flag_hint\s*=\s*False\b", "enable_tp_ubwc_flag_hint = False"),
     ("QCTDD11168486", r"QCTDD11168486\s*=\s*True\b", "QCTDD11168486 = True"),
+)
+
+EXPECT_MAGIC = (
+    ("REG_A6XX_RB_RBP_CNTL", r"\[A6XXRegs\.REG_A6XX_RB_RBP_CNTL\s*,\s*0x0+\s*\]", "RB_RBP_CNTL = 0x0"),
 )
 
 EXPECT_GEN1 = (
@@ -72,10 +81,15 @@ def extract_gpuprops_block(src, name):
     return m.group(1) if m else None
 
 
+def extract_magic_table(src, name):
+    m = re.search(rf"^{name}\s*=\s*\[(.*?)\n\]", src, re.M | re.S)
+    return m.group(1) if m else None
+
+
 def check_expect(scope, block, checks):
     bad = False
     for key, pattern, text in checks:
-        if not re.search(r"\b" + pattern, block):
+        if not re.search(r"\b" + pattern if not pattern.startswith(r"\[") else pattern, block):
             m = re.search(rf"\b{key}\s*=\s*([^,\n)]+)", block)
             print(
                 f"{NAME}: ERROR {scope} {key} is "
@@ -103,8 +117,12 @@ def main():
         return 1
     fd722_block = src[start:end]
 
+    magic_block = extract_magic_table(src, "a722_raw_magic_regs")
     gen1_block = extract_gpuprops_block(src, "a7xx_gen1")
     base_block = extract_gpuprops_block(src, "a7xx_base")
+    if magic_block is None:
+        print(f"{NAME}: ERROR a722_raw_magic_regs table not found", file=sys.stderr)
+        return 1
     if gen1_block is None:
         print(f"{NAME}: ERROR a7xx_gen1 GPUProps block not found", file=sys.stderr)
         return 1
@@ -114,6 +132,7 @@ def main():
 
     bad = False
     bad |= check_expect("FD722", fd722_block, EXPECT_FD722)
+    bad |= check_expect("a722_raw_magic_regs", magic_block, EXPECT_MAGIC)
     bad |= check_expect("a7xx_gen1", gen1_block, EXPECT_GEN1)
     bad |= check_expect("a7xx_base", base_block, EXPECT_BASE)
 
@@ -125,7 +144,7 @@ def main():
     if bad:
         return 1
 
-    summary = ", ".join(t for _, _, t in EXPECT_FD722)
+    summary = ", ".join(t for _, _, t in EXPECT_FD722 + EXPECT_MAGIC)
     print(f"guard ok ({summary}; a7xx_gen1 & a7xx_base verified)")
     return 0
 

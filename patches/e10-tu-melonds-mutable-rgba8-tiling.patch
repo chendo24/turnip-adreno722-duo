@@ -1,0 +1,183 @@
+From: Turnip Duo v15.4
+Subject: [PATCH] tu: keep TILE6_3 tiling on mutable 32-bpp RGBA8 images for melonDS
+
+Add driconf option tu_allow_mutable_rgba8_tiling (override via
+TU_ALLOW_MUTABLE_RGBA8_TILING=0|1, enabled for engine_name_match="^melonDS$").
+WatermelonDS creates 3D texture arrays (R8G8B8A8_UINT) and RetroArch filter
+targets (R8G8B8A8_UNORM) with VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT and no
+VkImageFormatListCreateInfo, viewing them only with WZYX-swapped formats
+(UINT/UNORM/SRGB). Keep TILE6_3 (disabling UBWC for UINT while preserving UBWC
+for UNORM/SRGB, keeping is_mutable = false on a7xx_gen1) and add a defensive
+swap/UBWC compatibility warning in tu_image_view_init().
+---
+diff --git a/src/freedreno/vulkan/00-turnip-defaults.conf b/src/freedreno/vulkan/00-turnip-defaults.conf
+index 0a1bf95..3b18cfe 100644
+--- a/src/freedreno/vulkan/00-turnip-defaults.conf
++++ b/src/freedreno/vulkan/00-turnip-defaults.conf
+@@ -86,6 +86,13 @@
+                  graphics queue without ending the open render pass. -->
+             <option name="tu_second_graphics_queue" value="true" />
+         </engine>
++        <engine engine_name_match="^melonDS$">
++            <!-- WatermelonDS creates mutable 32-bpp R8G8B8A8_UINT texture
++                 arrays (viewed as UINT/UNORM) and R8G8B8A8_UNORM RetroArch
++                 targets (viewed as UNORM/SRGB) without a format list. All
++                 views use WZYX swap so TILE6_3 macro-tiling is bit-exact. -->
++            <option name="tu_allow_mutable_rgba8_tiling" value="true" />
++        </engine>
+         <engine engine_name_match="Kex Engine">
+             <!-- https://gitlab.freedesktop.org/mesa/mesa/-/issues/5437 -->
+             <!-- Older Kex Engine based games that use Vulkan like "Forsaken Remastered",
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 1d8a910..af4fb4c 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3063,6 +3063,9 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+    device->feedback_loop_flush =
+       debug_get_bool_option("TU_FEEDBACK_LOOP_FLUSH",
+                             physical_device->instance->drirc.misc.feedback_loop_flush);
++   device->allow_mutable_rgba8_tiling =
++      debug_get_bool_option("TU_ALLOW_MUTABLE_RGBA8_TILING",
++                            physical_device->instance->drirc.misc.allow_mutable_rgba8_tiling);
+    device->instance = physical_device->instance;
+    device->physical_device = physical_device;
+    device->device_idx = device->physical_device->device_count++;
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index fb316bc..d5c912e 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -569,6 +569,7 @@ struct tu_device
+    bool use_z24uint_s8uint;
+    bool use_lrz;
+    bool feedback_loop_flush;
++   bool allow_mutable_rgba8_tiling;
+ 
+    struct fd_rd_output rd_output;
+ 
+diff --git a/src/freedreno/vulkan/tu_drirc_gen.py b/src/freedreno/vulkan/tu_drirc_gen.py
+index bc509c2..fa79732 100644
+--- a/src/freedreno/vulkan/tu_drirc_gen.py
++++ b/src/freedreno/vulkan/tu_drirc_gen.py
+@@ -123,6 +123,9 @@ def declare_options():
+         B("tu_second_graphics_queue", False,
+           "Offer a second graphics queue with a kernel context of its own. Only on KGSL, and not together with tu_emulate_second_queue",
+           c_name="second_graphics_queue"),
++        B("tu_allow_mutable_rgba8_tiling", False,
++          "Keep TILE6_3 tiling (and UBWC for R8G8B8A8_UNORM/SRGB) on mutable 32-bpp R8G8B8A8 images without VkImageFormatListCreateInfo when views stay WZYX-swapped",
++          c_name="allow_mutable_rgba8_tiling"),
+ 
+         I("tu_override_graphics_shader_version", 0, 0, 255,
+           "Override graphics shader version to force recompilation when TU_BUILD_ID_OVERRIDE is enabled.",
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index a17b048..5eb5ff3 100644
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -204,6 +204,29 @@ tu_image_view_init(struct tu_device *device,
+    else
+       format = vk_format_to_pipe_format(iview->vk.format);
+ 
++   if (unlikely(device->allow_mutable_rgba8_tiling &&
++                (image->vk.create_flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) &&
++                layouts[0]->tile_mode == TILE6_3 &&
++                (image->vk.format == VK_FORMAT_R8G8B8A8_UINT ||
++                 image->vk.format == VK_FORMAT_R8G8B8A8_UNORM ||
++                 image->vk.format == VK_FORMAT_R8G8B8A8_SRGB))) {
++      enum a3xx_color_swap view_swap =
++         tu6_format_texture(format, TILE6_LINEAR, false).swap;
++      bool ubwc_int_mismatch =
++         layouts[0]->ubwc && util_format_is_pure_integer(format);
++      if (unlikely(view_swap != WZYX || ubwc_int_mismatch)) {
++         static bool warned = false;
++         if (!warned) {
++            warned = true;
++            mesa_logw("tu: unexpected mutable view %s on tiled%s %s image "
++                      "(tu_allow_mutable_rgba8_tiling)",
++                      util_format_name(format),
++                      layouts[0]->ubwc ? "+ubwc" : "",
++                      util_format_name(vk_format_to_pipe_format(image->vk.format)));
++         }
++      }
++   }
++
+    if (image->vk.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM &&
+        aspect_mask == VK_IMAGE_ASPECT_PLANE_0_BIT) {
+       if (iview->vk.format == VK_FORMAT_R8_UNORM) {
+@@ -653,35 +676,52 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+             ubwc_enabled = false;
+             force_linear_tile = true;
+          } else if (!mutable_ubwc_fc) {
+-            if (ubwc_enabled) {
+-               if (fmt_list && fmt_list->viewFormatCount == 2) {
+-                  perf_debug(
+-                     device,
+-                     "Disabling UBWC on %dx%d %s resource due to mutable formats "
+-                     "(fmt list %s, %s)",
+-                     image->vk.extent.width, image->vk.extent.height,
+-                     util_format_name(vk_format_to_pipe_format(image->vk.format)),
+-                     util_format_name(vk_format_to_pipe_format(fmt_list->pViewFormats[0])),
+-                     util_format_name(vk_format_to_pipe_format(fmt_list->pViewFormats[1])));
+-               } else {
+-                  perf_debug(
+-                     device,
+-                     "Disabling UBWC on %dx%d %s resource due to mutable formats "
+-                     "(fmt list %s)",
+-                     image->vk.extent.width, image->vk.extent.height,
+-                     util_format_name(vk_format_to_pipe_format(image->vk.format)),
+-                     fmt_list ? "present" : "missing");
++            bool allow_rgba8_tiling =
++               device->allow_mutable_rgba8_tiling &&
++               (!fmt_list || !fmt_list->viewFormatCount) &&
++               (image->vk.format == VK_FORMAT_R8G8B8A8_UINT ||
++                image->vk.format == VK_FORMAT_R8G8B8A8_UNORM ||
++                image->vk.format == VK_FORMAT_R8G8B8A8_SRGB);
++
++            if (allow_rgba8_tiling) {
++               /* Keep TILE6_3 on mutable 32-bpp RGBA8 images without a format
++                * list (e.g. WatermelonDS) whose views stay WZYX-swapped.
++                * Disable UBWC on UINT since a7xx_gen1 lacks cross-int/unorm
++                * UBWC compatibility; keep UBWC enabled on UNORM/SRGB.
++                */
++               if (image->vk.format == VK_FORMAT_R8G8B8A8_UINT)
++                  ubwc_enabled = false;
++            } else {
++               if (ubwc_enabled) {
++                  if (fmt_list && fmt_list->viewFormatCount == 2) {
++                     perf_debug(
++                        device,
++                        "Disabling UBWC on %dx%d %s resource due to mutable formats "
++                        "(fmt list %s, %s)",
++                        image->vk.extent.width, image->vk.extent.height,
++                        util_format_name(vk_format_to_pipe_format(image->vk.format)),
++                        util_format_name(vk_format_to_pipe_format(fmt_list->pViewFormats[0])),
++                        util_format_name(vk_format_to_pipe_format(fmt_list->pViewFormats[1])));
++                  } else {
++                     perf_debug(
++                        device,
++                        "Disabling UBWC on %dx%d %s resource due to mutable formats "
++                        "(fmt list %s)",
++                        image->vk.extent.width, image->vk.extent.height,
++                        util_format_name(vk_format_to_pipe_format(image->vk.format)),
++                        fmt_list ? "present" : "missing");
++                  }
++                  ubwc_enabled = false;
+                }
+-               ubwc_enabled = false;
+-            }
+ 
+-            bool r8g8_r16 = tu6_format_list_reinterprets_r8g8_r16(vk_format_to_pipe_format(image->vk.format), fmt_list);
+-            bool fmt_list_has_swaps =
+-               tu6_format_list_has_swaps(image->vk.format, fmt_list);
++               bool r8g8_r16 = tu6_format_list_reinterprets_r8g8_r16(vk_format_to_pipe_format(image->vk.format), fmt_list);
++               bool fmt_list_has_swaps =
++                  tu6_format_list_has_swaps(image->vk.format, fmt_list);
+ 
+-            if (r8g8_r16 || fmt_list_has_swaps) {
+-               ubwc_enabled = false;
+-               force_linear_tile = true;
++               if (r8g8_r16 || fmt_list_has_swaps) {
++                  ubwc_enabled = false;
++                  force_linear_tile = true;
++               }
+             }
+          } else {
+             is_mutable = true;

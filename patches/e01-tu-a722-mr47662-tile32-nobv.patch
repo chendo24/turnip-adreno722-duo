@@ -1,0 +1,89 @@
+From: Artem Peshkov <slimstalker@gmail.com>
+Subject: [PATCH] freedreno,tu: 32x16 GMEM tile alignment and skip BV bin preamble on A710/A720/A722 (MR !47662)
+
+Backport upstream Mesa MR !47662 commits b374f8b63e and 65dba12a48:
+- Add fd_dev_info::props::has_bv (True in a7xx_base, False on A710/A720/A722).
+- Use 32x16 GMEM tile alignment on A710/A720 (FD722 tile_align_w = 32 and
+  has_bv = False are set in 56-fd722-blob.py and verified by 57-fd722-duo.py).
+- Gate bin_preamble_bv_entry build (tu_init_bin_preamble) and registration
+  (tu_init_hw) on props.has_bv, preserving Patch 33's BV-before-BR ordering on
+  GPUs with a separate BV pipe and keeping Patch d05 as defense-in-depth.
+---
+diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+index e2a1113..ed610ff 100644
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -225,6 +225,9 @@ struct fd_dev_info {
+ 
+       bool has_lpac;
+ 
++      /* Separate bin visibility pipe for concurrent binning. */
++      bool has_bv;
++
+       /* True if getfiberid, getlast.w8, brcst.active, and quad_shuffle
+        * instructions are supported which are necessary to support
+        * subgroup quad and arithmetic operations.
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index 55e8406..303ddd3 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -781,6 +781,7 @@ a7xx_base = GPUProps(
+         has_separate_chroma_filter = True,
+         has_sample_locations = True,
+         has_lpac = True,
++        has_bv = True,
+         has_getfiberid = True,
+         has_movs = True,
+         has_dp2acc = True,
+@@ -1080,11 +1081,11 @@ add_gpus([
+         GPUId(chip_id=0xffff07010000, name="FD710"), # Default no-speedbin fallback
+     ], A6xxGPUInfo(
+         CHIP.A7XX,
+-        [a7xx_base, a7xx_gen1],
++        [a7xx_base, a7xx_gen1, GPUProps(has_bv = False)],
+         gmem_size = 512 * 1024,
+         num_ccu = 1,
+-        tile_align_w = 64,
+-        tile_align_h = 32,
++        tile_align_w = 32,
++        tile_align_h = 16,
+         tile_max_w = 1024,
+         tile_max_h = 1024,
+         num_vsc_pipes = 32,
+@@ -1100,11 +1101,11 @@ add_gpus([
+         GPUId(chip_id=0xffff43020000, name="FD720"), # Default no-speedbin fallback
+     ], A6xxGPUInfo(
+         CHIP.A7XX,
+-        [a7xx_base, a7xx_gen1],
++        [a7xx_base, a7xx_gen1, GPUProps(has_bv = False)],
+         gmem_size = 1024 * 1024,
+         num_ccu = 2,
+-        tile_align_w = 64,
+-        tile_align_h = 32,
++        tile_align_w = 32,
++        tile_align_h = 16,
+         tile_max_w = 1024,
+         tile_max_h = 1024,
+         num_vsc_pipes = 32,
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 2fad826..8293e5f 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -2675,7 +2675,7 @@ tu_init_bin_preamble(struct tu_device *device)
+ 
+    device->bin_preamble_entry = tu_cs_end_sub_stream(&device->sub_cs, &preamble_cs);
+ 
+-   if (device->physical_device->info->chip >= 7) {
++   if (device->physical_device->info->props.has_bv) {
+       result = tu_cs_begin_sub_stream(&device->sub_cs, 352, &preamble_cs);
+       if (result != VK_SUCCESS)
+          return vk_startup_errorf(device->instance, result, "bin restore");
+@@ -2862,7 +2862,7 @@ tu_init_hw(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+     * concurrent binning is enabled, and emit it before the BR preamble so BR
+     * always restores CCU and RB_CLEAR_TARGET after preemption (audit V3-4).
+     */
+-   if (CHIP >= A7XX &&
++   if (CHIP >= A7XX && phys_dev->info->props.has_bv &&
+        (dev->instance->drirc.perf.allow_concurrent_binning ||
+         TU_DEBUG(FORCE_CONCURRENT_BINNING))) {
+       tu7_thread_control(cs, CP_SET_THREAD_BV);

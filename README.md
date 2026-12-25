@@ -1,111 +1,100 @@
-# Turnip Duo v15.3
+# Turnip Duo v15.4
 
 **Vulkan driver for the Retroid Pocket Duo · Adreno 722 · Android 16**
 
-[**Download the Android ZIP**](https://github.com/chendo24/turnip-adreno722-duo/releases/download/15.3/Turnip-Duo-v15.3.zip) · [All releases](https://github.com/chendo24/turnip-adreno722-duo/releases) · [What's new](release_notes/15.3.md) · [Game tests and timings](benchmarks/15.3.md) · [Crash reports](tools/duo-logs/README.md) · [Known limits](#known-limits) · [Build from source](#technical-reference)
+[**Download the Android ZIP**](https://github.com/chendo24/turnip-adreno722-duo/releases/download/15.4/Turnip-Duo-v15.4.zip) · [All releases](https://github.com/chendo24/turnip-adreno722-duo/releases) · [What's new](release_notes/15.4.md) · [Test results and timings](benchmarks/15.4.md) · [Crash reports](tools/duo-logs/README.md) · [Known limits](#known-limits) · [Build from source](#technical-reference)
 
-Turnip Duo is an unofficial build of Mesa’s open-source Turnip Vulkan driver. This release spends less GPU time on visibility queries and on the end of a render pass, and it corrects several rendering errors in the driver code. It keeps all 134 patches from [15.2.1](release_notes/15.2.1.md), including the change for **Breath of the Wild** at the Temple of Time, and adds [10 patches](patches/README.md#active-patch-list-144-applied-patches-and-one-read-only-guard).
+Turnip Duo is an unofficial build of Mesa’s open-source Turnip Vulkan driver. This release fixes a fragment-shader subgroup bug reproduced on Adreno 722, updates Adreno 722 tile alignment (`32×16`) and preemption handling (`has_bv = False`), hardens Adreno 722 `nxnative` occlusion-queried render passes (`e19`), shrinks pipeline RAM usage, exposes `VK_KHR_maintenance10`, cuts Android Scudo VMA pressure during shader compiles, and adds targeted improvements for ARMSX2, Dolphin, Peanuts Native, WatermelonDS, PPSSPP, and Winlator. It keeps all 144 patches from [15.3](release_notes/15.3.md) and adds [19 patches](patches/README.md#active-patch-list-163-applied-patches-and-one-read-only-guard).
 
-On the Duo, the GPU time of our visibility query test fell by 11% to 22% with plain draws and by 4% to 9% with shaded draws in tiled rendering. **Game speed did not change in our tests.** Super Mario Odyssey held 60 fps on both versions over five walks each, and the median frame rate of four other games stayed the same.
+Across our 13 recurring synthetic Vulkan workloads (five interleaved rounds against 15.3), 12 of 13 medians stayed within −0.82% to +2.93% (with `T3` −3.91% faster) and bursty `MD2` showed its usual wide spread (`335.7–476.5` vs `361.5–472.0 fps`), with identical render checksums and zero new GPU faults (`SW2` `+2.93%`, `T1` `-0.36%`, `BOTW D` `-0.29%`, `PN1` `+0.54%`, `PN2` `+0.30%`). **Live in-game sessions were not re-measured for 15.4**; the latest game benchmarks remain from [15.3](benchmarks/15.3.md) and [15.2.1](benchmarks/15.2.1.md).
 
 ## Download & Install
 
-1. Download [Turnip-Duo-v15.3.zip](https://github.com/chendo24/turnip-adreno722-duo/releases/download/15.3/Turnip-Duo-v15.3.zip). Keep it zipped. The source archives are for developers.
-2. Open the GPU driver manager in an emulator with AdrenoTools support. Import the file and select **Turnip Duo v15.3**. Check any per-game driver selection.
+1. Download [Turnip-Duo-v15.4.zip](https://github.com/chendo24/turnip-adreno722-duo/releases/download/15.4/Turnip-Duo-v15.4.zip). Keep it zipped. The source archives are for developers.
+2. Open the GPU driver manager in an emulator with AdrenoTools support. Import the file and select **Turnip Duo v15.4**. Check any per-game driver selection.
 3. Restart the game. Keep your saves and shader caches. The first launch may spend time preparing shaders. To roll back, select your previous driver and restart the game.
 
-**Upgrading in Peanuts Native?** A game can override your default driver. Open the game’s settings, go to **Graphics → GPU driver** and select **Turnip Duo v15.3** or the matching default.
+**Upgrading in Peanuts Native?** A game can override your default driver. Open the game’s settings, go to **Graphics → GPU driver** and select **Turnip Duo v15.4** or the matching default.
 
 | Build | Details |
 | --- | --- |
 | Driver | Mesa 27.0.0-devel · arm64-v8a · Adreno 722 |
 | Package | AdrenoTools · Android API 30 minimum · 16 KiB aligned · tested on Android 16 |
-| ZIP SHA-256 | `d5b86b085f489af5aafc8cbd0061b4f365ce56fb61449033e3684a64acac55cd` |
+| ZIP SHA-256 | `67f0edacd5130283a80f3b242794c9db9025d6467d0b221d2376ccd6cb3670ee` |
 
-## What changed in 15.3
+## What changed in 15.4
 
-**Less GPU work**
+**Adreno 722 correctness & stability**
 
-- **Visibility queries.** Games use these queries to find out which objects are hidden. The driver used to add up the result after every query and held back the next draws while it did. It now adds them up together at the end of a render pass, or after every 128 queries if there are more.
-- **End of a render pass.** A game draws each frame in several steps called render passes. A pass that draws directly to memory could clean a cache and wait for the GPU at its end, even when it had no anti-aliasing samples to combine. It now does so only when needed. This is Mesa merge request 43714 by Connor Abbott.
-- **Tiled images.** An app can allow other formats for an image without saying which ones. Such an image used to become linear, which is slower to draw to and to sample. It now stays tiled when no format with the same number of bits per pixel needs a different component order.
+- **Fragment subgroup helper lanes.** Fixed a real Adreno 722 bug reproduced in our hardware test where `subgroupShuffleXor` and `subgroupBroadcast` lost helper invocations (`458` and `637` corrupted pixels on 15.3 → `0` on 15.4). Keeps helpers alive past `OPC_SHFL`/`OPC_MOVS` and enables all four quad lanes (`LODPIXMASK`) when helpers are active.
+- **Adreno 722 `nxnative` queried-pass hardening.** Extends the `c13`/`c22` direct-path guard for `nxnative` occlusion-queried depth-only and 1-color+depth stores to include 1-tile passes (`tile_count >= 1`, closing low-resolution GMEM leaks while leaving MRT and color-only passes untouched), restores the pre-`d01` end-of-pass CCU/UCHE flush + WFI on queried `nxnative` SYSMEM passes while keeping `d02` OQ batching and `d01` on all non-queried passes, and caches `device->is_a722_nxnative` once in `tu_CreateDevice()`.
+- **Tile alignment & preemption root fix.** Backports Mesa MR `!47662` (`32×16` GMEM tile alignment and `has_bv = False` so no BV bin preamble is registered on A722, while keeping `d05` RB restore as defense-in-depth) and adds `RB_RBP_CNTL = 0x0`.
+- **4 GiB IB rollover & sparse BO leak.** Backports Mesa MR `!47741` (`ab1c3737`, `5ebb1052`) so executable command buffers stay below 4 GiB IOVA boundaries under preemption and sparse BO map errors do not leak.
+- **Divergent sub-vec4 FS UBO loads.** Widens divergent indirect 32-bit sub-vec4 fragment-shader UBO `ldc` loads to `ldc.offset0.4` on Adreno 7xx (`TU_UBO_SUBVEC4_LDC=0` opt-out, hashed into the shader cache key).
+- **Compiler, layout & timeline-semaphore crash fixes.** Backports Mesa MRs `!47634` (`ir3_spill`), `!46706` (`ir3_merge_regs`), `!47010` Commit 1 (64-bit `fdl_slice`), `b4028af630` (`nir_opt_reassociate`), `67b20b5606` (blit assert), and adds early `vk_device_is_lost()` guards in `vk_common_SignalSemaphore` / `vk_sync_timeline_signal_locked`.
 
-**Rendering corrections**
+**Memory, shader compilation & extensions**
 
-- **Nested branches in shaders.** After a `break` or `continue` inside nested `if` or `switch` blocks, a shader could still run code that it should have skipped. This is Mesa merge request 47570 by Daniel Schürmann.
-- **Moving buffer offsets.** For a few PC games, such as DOOM Eternal, the driver emulates large storage buffers. A shader in such a game could keep reading from the old address when the game bound the same resources with another offset. One of our own earlier optimizations caused this. Games without this emulation were not affected.
-- **Interrupted render passes.** Three GPU registers can hold wrong values after another program interrupts a render pass, for example the system interface. The driver now restores them. Brian Degenhardt (`bmdhacks`) found and fixed this for ARMSX2 on the Duo.
-- **Geometry in tiled rendering.** One hardware setting for Adreno 722 was missing. The Armada project reported flickering geometry without it.
-- **Leftover shader state.** The setup code of a shader could run again in a later render pass with resources that no longer exist. This is Mesa merge request 42153 by Connor Abbott.
-- **Split render passes.** The driver now writes its caches back after a render pass that spans several command buffers.
+- **Pipeline RAM & lock-free uploads.** Backports Mesa MR `!47740` (shrinking `tu_graphics_pipeline` `-76%` and `tu_compute_pipeline` `-89%`) and Mesa MR `!47572` (4-slot suballocator pool and copying shader binaries outside the suballocator lock).
+- **Android Scudo VMA pressure.** Backports Mesa MR `!47665` (`ir3_spill` packed next-use), collapses `ir3_liveness` bitsets into a single overflow-checked slab, and caps concurrent Patch 89 cold-start preview translations at 2.
+- **`VK_KHR_maintenance10`.** Backports Mesa MR `!46726` (including A7xx overlap-flush, depth/stencil feedback late-Z, and depth/stencil resolve averaging fixes).
 
-We found these errors in the code, in Mesa and in other projects. We did not see them in the games we tested, so we cannot tell which other games they affected. The tenth patch only updates the version number in the game log.
+**Per-emulator improvements**
 
-## Game benchmarks
-
-### Super Mario Odyssey · Peanuts Native
-
-| Odyssey, five walks per driver | 15.2.1 | 15.3 | 15.2.1 range | 15.3 range |
-| --- | ---: | ---: | ---: | ---: |
-| Game speed, fps | 59.9 | 59.9 | 59.9–59.9 | 59.9–60.0 |
-| Slowest five-second window, fps | 59.3 | 59.4 | 59.2–59.5 | 58.9–59.5 |
-| GPU busy, median frame, ms | 9.80 | 9.90 | 9.65–9.95 | 9.70–10.05 |
-| Frame work until GPU end, median, ms | 12.75 | 12.50 | 12.20–13.80 | 12.35–13.30 |
-| Frame work until GPU end, p90, ms | 16.25 | 16.10 | 15.65–16.50 | 15.70–16.20 |
-| Recording on the CPU, ms | 6.80 | 6.70 | 6.35–7.05 | 6.50–6.95 |
-
-Both drivers held 60 fps, and the pictures looked the same. The differences are smaller than the spread between walks, so 15.3 is not faster in this scene. [All walks and the other games](benchmarks/15.3.md#super-mario-odyssey)
+- **ARMSX2 & Dolphin.** Fixes a depth-only feedback-loop flush bug (`& VK_IMAGE_ASPECT_COLOR_BIT`, `-11.5%` to `-19.9%` in our 300-draw test), defaults `tu_feedback_loop_flush` off on A722 for `^(PCSX2|ARMSX2)` (`-16.5%` on 300-draw GMEM color feedback; `TU_FEEDBACK_LOOP_FLUSH=1` override kept), and adds driconf-scoped A722 autotuner draw-replay cost + 1-in-32 `SETTLE` cadence for `^(PCSX2|ARMSX2)` and `^Dolphin Emulator$`.
+- **WatermelonDS & PPSSPP.** Keeps `TILE6_3` tiling (and UBWC for `UNORM`/`SRGB`) on mutable 32-bpp `R8G8B8A8` images without a format list for `^melonDS$` (`-1.4%` in our 100-iter sampling test), enables WatermelonDS's 2nd graphics queue (`tu_second_graphics_queue`), and extends Patch 70's parallel VS+FS `compile_queue` (without `library_stages`) to `melonDS` and `PPSSPP`.
+- **Gralloc fallback & PC driconf hygiene.** Adds Android 16 Duo `ints[2]` UBWC fallback detection, backports upstream driconf entries for Ubisoft Anvil, Assassin's Creed Syndicate, and `tlou-ii`, and updates the Peanuts game log tag to `15.4`.
 
 ## Vulkan benchmarks
 
-### Visibility queries
+### Targeted v15.4 hardware checks
 
-| GPU time of 8 render passes with 160 queries | 15.2.1, ms | 15.3, ms | Change |
+| Targeted check | 15.3 | 15.4 | Change |
 | --- | ---: | ---: | ---: |
-| Direct, plain draws | 1.77 | 1.45 | -18.1% |
-| Direct, shaded draws | 12.51 | 12.45 | -0.5% |
-| Tiled, plain draws | 5.84 | 4.54 | -22.4% |
-| Tiled, shaded draws | 17.62 | 16.28 | -7.6% |
-| Tiled, separate visibility pass, plain draws | 8.60 | 7.08 | -17.6% |
-| Tiled, separate visibility pass, shaded draws | 20.40 | 18.62 | -8.7% |
+| Subgroup shuffle (`T1-6`, `subgroupShuffleXor` bad pixels) | 458 (FAIL) | 0 (PASS) | Fixed |
+| Subgroup broadcast (`T1-6`, `subgroupBroadcast` bad pixels) | 637 (FAIL) | 0 (PASS) | Fixed |
+| PCSX2 color feedback loop (`T1-3`, 300 draws, GMEM) | 2.775 ms | 2.316 ms | -16.5% |
+| PCSX2 depth-only feedback loop (`T1-3`, 300 draws, SYSMEM) | 3.405 ms | 2.728 ms | -19.9% |
+| WatermelonDS mutable RGBA8 (`T1-10`, 100 iters) | 107.260 ms | 105.780 ms | -1.4% |
+| WatermelonDS graphics queues (`T2-2`) | 1 queue | 2 queues | 50/50 handoffs PASS |
+| 32×16 GMEM tiles (`T1-1`, `416×240` 4× MSAA 2-MRT) | 0.739 ms | 0.736 ms | -0.4% |
+| `nxnative` queried 1-tile & SYSMEM chain (`e19`, 4 cases × 8 passes) | — | 32/32 PASS | 1-tile forced SYSMEM |
 
-The test scene is synthetic, so the percentages do not predict game speed. We ran 15.2.1 twice, and its second run differed from the first by -7% to +2% per case. Compared with both runs, 15.3 took 11% to 22% less GPU time with plain draws and 4% to 9% less with shaded draws in tiled rendering. With shaded draws in direct rendering the difference was 0.5% to 4%. That is smaller than the spread between repeats, so we do not count it as a gain. The table uses the first run. [All cases](benchmarks/15.3.md#visibility-queries)
+[Full targeted table, rejected Tier 2 A/B experiments, and test method](benchmarks/15.4.md)
 
-### 15.2.1 vs 15.3 on the Duo
+### 15.3 vs 15.4 on the Duo
 
-Each value is the median of five runs with the driver order alternating every round. Higher fps and lower milliseconds are better. These 13 synthetic tests isolate specific operations. Their percentages do not predict in-game fps, and some workloads overlap with compiler training.
+Each value is the median of five runs with the driver order alternating every round on an idle Duo. Higher fps and lower milliseconds are better. These 13 synthetic tests isolate specific operations. Their percentages do not predict in-game fps, and some workloads overlap with compiler training.
 
-| Workload | Unit | 15.2.1 | 15.3 | Change |
+| Workload | Unit | 15.3 | 15.4 | Change |
 | --- | --- | ---: | ---: | ---: |
-| Switch 1080p docked (SW3) | fps ↑ | 101.0 | 101.1 | +0.10% |
-| Switch 3K draws (SW2) | fps ↑ | 138.2 | 146.3 | +5.86% |
-| Cold shader compilation (T1) | ms ↓ | 69.296 | 69.523 | +0.33% |
-| 4K draws, CPU (T3) | ms ↓ | 0.514 | 0.513 | -0.19% |
-| 64 MiB SMMU/LLC (T5) | ms ↓ | 43.852 | 43.936 | +0.19% |
-| Peanuts MK8D frame (PN1) | ms ↓ | 71.214 | 71.736 | +0.73% |
-| Peanuts encoding, CPU (PN2) | ms ↓ | 1.647 | 1.672 | +1.52% |
-| 3DS dual screen at 4× (N3DS2) | fps ↑ | 28.2 | 28.3 | +0.35% |
-| 3DS 2K batches (N3DS3) | fps ↑ | 248.1 | 238.2 | -3.99% |
-| MSAA 4× 1080p (MD1) | fps ↑ | 525.3 | 525.4 | +0.02% |
-| Deferred 1080p (MD2) | fps ↑ | 394.3 | 461.2 | +16.97% |
-| Four-thread recording (AF2) | fps ↑ | 540.3 | 540.0 | -0.06% |
-| BOTW recording, CPU (BOTW D) | ms ↓ | 0.659 | 0.681 | +3.34% |
+| Switch 1080p docked (SW3) | fps ↑ | 100.6 | 100.3 | -0.30% |
+| Switch 3K draws (SW2) | fps ↑ | 146.8 | 151.1 | +2.93% |
+| Cold shader compilation (T1) | ms ↓ | 68.372 | 68.129 | -0.36% |
+| 4K draws, CPU (T3) | ms ↓ | 0.537 | 0.516 | -3.91% |
+| 64 MiB SMMU/LLC (T5) | ms ↓ | 43.038 | 42.971 | -0.16% |
+| Peanuts MK8D frame (PN1) | ms ↓ | 70.574 | 70.955 | +0.54% |
+| Peanuts encoding, CPU (PN2) | ms ↓ | 1.692 | 1.697 | +0.30% |
+| 3DS dual screen at 4× (N3DS2) | fps ↑ | 28.4 | 28.6 | +0.70% |
+| 3DS 2K batches (N3DS3) | fps ↑ | 257.2 | 255.1 | -0.82% |
+| MSAA 4× 1080p (MD1) | fps ↑ | 520.5 | 525.7 | +1.00% |
+| Deferred 1080p (MD2) | fps ↑ | 460.0 | 429.2 | -6.70% |
+| Four-thread recording (AF2) | fps ↑ | 536.5 | 533.6 | -0.54% |
+| BOTW recording, CPU (BOTW D) | ms ↓ | 0.693 | 0.691 | -0.29% |
 
-Eleven of the thirteen results are within 4% of 15.2.1, and the ranges of all thirteen overlap. The higher medians for 3K draws and deferred rendering come from tests that vary a lot between runs, so we do not count them as gains. Two CPU tests of command recording (PN2 and BOTW D) were slower in four of five rounds. Seven extra pairs of runs gave 2.2% and 1.9% more time, which is 0.04 and 0.01 ms.
+Twelve of 13 medians stayed within −0.82% to +2.93% (with `T3` −3.91% faster), bursty `MD2` overlapped widely (`335.7–476.5` vs `361.5–472.0 fps`), and all checksums matched with zero new GPU faults (`PN1` `+0.54%`, `PN2` `+0.30%`, `BOTW D` `-0.29%` in 4/5 rounds, `T1` `-0.36%` in 4/5 rounds). [All five rounds per workload](benchmarks/15.4-on-duo.csv)
 
 ### Stability and verification
 
-- The standard and alternate compiler builds each passed [34 of 34 hardware suites](profiles/parity-guard-v15.3.log). Two independent builds produced the same release ZIP.
-- [New device tests](tools/validation-153/README.md) cover visibility queries, interrupted render passes and branches in shaders. They found no wrong result, and the Duo recorded no GPU faults. 15.2.1 passes them too, so they do not prove the corrections.
+- The standard and `-fno-strict-aliasing` compiler builds each passed [34 of 34 Gate G1 hardware suites](profiles/parity-guard-v15.4.log), all 13 v15.4 hardware checks (44 render FNVs bit-identical), and the `e19` `nxnative` queried-pass test (32/32 passes, strict == nostrict FNVs) with zero new GPU faults and zero page faults. Two independent builds with ccache disabled produced the exact same driver library and release ZIP.
+- Carried-over [15.3 device tests](tools/validation-153/README.md) (27 visibility-query cases, 686×2 shader-branch cases, and 600 interrupted render-pass frames across 6,850 preemptions) all passed with zero errors and zero new GPU faults.
 - For a new issue, keep the full Peanuts log and follow the [crash report guide](tools/duo-logs/README.md).
 
 ## Known limits
 
-- **Scope.** All results come from one Retroid Pocket Duo running Android 16. Other games, devices and emulator versions can behave differently.
-- **Performance.** The driver does not raise frame limits. The time saved on visibility queries depends on how many of them a game uses. Super Mario Odyssey can drop below 60 fps in heavier views than the ones we measured. Two CPU tests of command recording took about 2% more time than on 15.2.1.
-- **First use.** Shader preparation can delay startup. With background pipelines enabled, Peanuts can skip draws while compiling, so details can be missing for a moment.
-- **Interrupted render passes.** Our test did not show wrong frames on 15.2.1, so it cannot prove that the correction helps on this device.
-- **Not repeated.** The long Breath of the Wild session at the Temple of Time and the 3DS games in Azahar were last measured with 15.2.1.
+- **Scope.** All 15.4 results come from headless CLI Vulkan tests and microbenchmarks on one Retroid Pocket Duo running Android 16. Live in-game sessions were not re-measured for 15.4; the latest game captures remain from [15.3](benchmarks/15.3.md) and [15.2.1](benchmarks/15.2.1.md).
+- **Performance.** Synthetic workload percentages do not predict in-game fps, and some synthetic tests overlap with compiler profile training (`pgo_v154.profdata`).
+- **First use.** Shader preparation can delay startup. With background pipelines enabled, Peanuts Native can skip draws while compiling, so details can be missing for a moment.
 
 - **15.1** — Standalone Vulkan microbenchmarks, `test_v151_fixes`, carried-over feature/silicon suites, and the `34/34` dual-build hardware gate ran on one Retroid Pocket Duo with zero GPU faults. See the [later 3DS captures](benchmarks/15.2.1.md#azahar-rf). Benchmark suites overlap with `pgo_v151.profdata`'s 14 synthetic captures. `MD2` (deferred 1080p) varied widely across runs (`333.6–383.1 fps` in the 5-round run vs `411.7`/`428.3 fps` in separate 3-round runs). In the 3-round competitor comparison, `v14.9–v15.1` ran at `1150 MHz` median while several other drivers ran at `1075–1112 MHz`, so raw gaps include clock and render-mode differences. [15.1 results, competitor tables and rejected experiments](benchmarks/15.1.md)
 - **15.0** — Standalone Vulkan benchmarks, feature tests (`8/8`), and the full `34/34` dual-build hardware gate ran on one Retroid Pocket Duo with zero GPU faults; live in-game captures on 15.0 are pending owner testing. `T3` (4,000-draw CPU recording) was `0.037 ms` slower (`+5.99%`) due to descriptor-slot indirection (`a10`) and feedback-loop checks (`a06`), while `BOTW D` and `PN2` improved slightly. Threaded KGSL submission (`a03`) is scoped to `PCSX2`/`ARMSX2` because global threaded submit regressed multi-submit Switch/3DS workloads on Adreno 722 (`TU_THREADED_SUBMIT=0|1` overrides it at runtime). [15.0 results and limits](benchmarks/15.0.md)
@@ -116,6 +105,13 @@ Eleven of the thirteen results are within 4% of 15.2.1, and the ranges of all th
 - **Scope** — These results cover specific scenes on one Android 16 Duo. Other games, devices and emulator versions can behave differently. If you contact the maintainer, include the game, emulator version and steps to reproduce. Please keep reports about this unofficial build out of upstream Mesa.
 
 ## Previous releases and test results
+
+<details>
+<summary><strong>15.3</strong> · Visibility queries, Super Mario Odyssey walks, and rendering corrections</summary>
+
+15.3 added 10 patches (`d01`–`d10`) reducing GPU time on visibility queries (`-11%` to `-22%` plain, `-4%` to `-9%` shaded in tiled rendering) and direct render-pass ends, plus rendering corrections for structured CFG branches (`!47570`), dynamic SSBO reloads, preemption RB register restoration (`bmdhacks`), `SP_CHICKEN_BITS_1` bit 13, early preamble resets (`!42153`), and split render-pass cache cleans. Super Mario Odyssey held 60 fps across five walks per driver (15.2.1 vs 15.3). [Full 15.3 release notes](release_notes/15.3.md) · [15.3 game walks and timings](benchmarks/15.3.md)
+
+</details>
 
 <details>
 <summary><strong>15.2.1</strong> · Breath of the Wild, game tests and timings</summary>
@@ -532,7 +528,7 @@ These older screenshots show the far-plane depth fix. For the separate issue wit
 | **`85 °C`** | **95–100%** | 80–85% | 70% |
 | **`105 °C`** | **100%** | 100% | 100% |
 
-* **Peanuts Native** — Driver **`Turnip Duo v15.3`**, default memory mode (no `TU_DEBUG` override), **`Upscaler: SGSR1`**, **`Background pipelines: On`**.
+* **Peanuts Native** — Driver **`Turnip Duo v15.4`**, default memory mode (no `TU_DEBUG` override), **`Upscaler: SGSR1`**, **`Background pipelines: On`**.
 * **Eden / Citron / Sudachi:** Graphics Accuracy `Normal`, VSync `Mailbox` / `FIFO Relaxed`, Filter `Bilinear`.
 * **Azahar** — Select the Vulkan renderer to use a custom driver. The resolution and emulator version can affect game speed.
 
@@ -549,16 +545,17 @@ These older screenshots show the far-plane depth fix. For the separate issue wit
 | **SoC / CPU** | Qualcomm Dragonwing Q7790 (`CQ7790S`) — 1× + 4× Cortex-A720 + 3× Cortex-A520 (`armv8.6-a+dotprod+fp16`, no SVE) |
 | **GPU / Chip ID** | Qualcomm Adreno (TM) 722 · `0x43020100` (`gpurev 0x00071100`) |
 | **GMEM / Bank Bit / Shared Mem** | `1 MiB` on-chip GMEM · `highest_bank_bit = 15` · `32 KiB` compute shared memory |
-| **CCU / Prefetches / UBWC** | `num_ccu = 2` (`64×16` tile align) · prefetches `fs=4, non_fs=8, bin_vs=16` · `has_subpass_fence = false` · UBWC `4.0` (`32 B` min) |
-| **Magic Regs & `forcecb`** | 37 `a722_raw_magic_regs` (inherited from `sherft2607`, no vendor blob dump archived); `TU_DEBUG=forcecb` stays OFF (reproduced stale LRZ on Moving-Z and unsupported by Patch 33 preemption fix) |
+| **CCU / Prefetches / UBWC** | `num_ccu = 2` (`32×16` tile align, `has_bv = False` per MR `!47662`) · prefetches `fs=4, non_fs=8, bin_vs=16` · `has_subpass_fence = false` · UBWC `4.0` (`32 B` min) |
+| **Magic Regs & `forcecb`** | 38 `a722_raw_magic_regs` (37 inherited from `sherft2607` + `RB_RBP_CNTL = 0x0`); `TU_DEBUG=forcecb` stays OFF (`has_bv = False` on Adreno 722) |
 
 </details>
 
 <details>
-<summary><strong>Release History (`v10.0` → `v15.3`)</strong> — click to expand</summary>
+<summary><strong>Release History (`v10.0` → `v15.4`)</strong> — click to expand</summary>
 
 | Version | Highlights | Notes |
 | :---: | :--- | :--- |
+| **[v15.4](release_notes/15.4.md)** | Adreno 722 subgroup shuffle/broadcast helper-lane fix, MR `!47662` `32×16` tile align + `has_bv = False`, `nxnative` queried-pass hardening (`e19`), MR `!47740` `-76%` pipeline RAM, MR `!47741` 4 GiB IB rollover + sparse leak, `VK_KHR_maintenance10` (`!46726`), lock-free shader uploads (`!47572`), Scudo VMA cuts (`!47665` + slab + preview cap), compiler/timeline fixes, ARMSX2/Dolphin feedback & scoped autotuner, WatermelonDS `TILE6_3` + 2nd queue + parallel compile queue, and refreshed `pgo_v154.profdata`. | [15.4 tests](benchmarks/15.4.md) |
 | **[v15.3](release_notes/15.3.md)** | Cheaper visibility queries and render pass ends, and rendering corrections from Mesa, other Turnip projects and a review of this driver. | [15.3 tests](benchmarks/15.3.md) |
 | **[v15.2.1](release_notes/15.2.1.md)** | BOTW at the temple, GPU waits, memory accounting and crash reports. | [15.2.1 tests](benchmarks/15.2.1.md) |
 | **[v15.1](release_notes/15.1.md)** | Scoped `a06` feedback-loop flush to `PCSX2`/`ARMSX2`, restored all-`HOST_VISIBLE` UMA default (`b01`), exact 13-bit static-to-dynamic draw-state mask (`b02`), inline `tu_cs` sub-stream/alloc + `vk_format_to_pipe_format` (`b03`), NEON single-load push-descriptor compare-and-copy (`b04`), NIR/IR3 compiler hotspot trims (`b05`), and balanced Full-LTO `pgo_v151.profdata`. | [15.1 tests](benchmarks/15.1.md) |
@@ -578,22 +575,22 @@ These older screenshots show the far-plane depth fix. For the separate issue wit
 <details>
 <summary><strong>Release verification and source build</strong></summary>
 
-The [build defaults](release-defaults.env) pin Mesa `dbfb907dbf0dcc32f49434c7d4d1ba81876ad280`, Android NDK r29 and the [Duo compiler profile](profiles/pgo_v1521.profdata) of 15.2.1. The release uses full LTO and static libzstd 1.5.7. See the [profile history](benchmarks/15.2.1.md#compiler-profile) and the [144 patches and hardware check](patches/README.md).
+The [build defaults](release-defaults.env) pin Mesa `dbfb907dbf0dcc32f49434c7d4d1ba81876ad280`, Android NDK r29 and the [Duo compiler profile](profiles/pgo_v154.profdata) of 15.4. The release uses full LTO and static libzstd 1.5.7. See the [profile history](benchmarks/15.4.md#compiler-profile) and the [163 patches and hardware check](patches/README.md).
 
 ```bash
-BUILD_VERSION=15.3 PATCH_ONLY=1 bash turnip_builder.sh
-BUILD_VERSION=15.3 bash turnip_builder.sh
+BUILD_VERSION=15.4 PATCH_ONLY=1 bash turnip_builder.sh
+BUILD_VERSION=15.4 bash turnip_builder.sh
 ```
 
-The installer is `out/Turnip-Duo-v15.3.zip`. Two independent builds produced identical libraries and ZIPs. See the [hardware test log](profiles/parity-guard-v15.3.log) for the comparison with the alternate compiler settings and the [test instructions](tools/validation-153/README.md) to reproduce the targeted checks.
+The installer is `out/Turnip-Duo-v15.4.zip`. Two independent builds produced identical libraries and ZIPs. See the [hardware test log](profiles/parity-guard-v15.4.log) for the comparison with the alternate compiler settings and the [15.4 report](benchmarks/15.4.md) for the targeted checks and Tier 2 A/B results.
 
 | Component | SHA-256 |
 | --- | --- |
-| Turnip-Duo-v15.3.zip | `d5b86b085f489af5aafc8cbd0061b4f365ce56fb61449033e3684a64acac55cd` |
-| libvulkan_freedreno.so | `5b0f6be5e37c0b6ba09f88567d2899c7d7ad572dc69154e4c003283c77f4b03a` |
-| Alternate build with `-fno-strict-aliasing` | `5ed9694873ec9495c8a551c49dc1b814ca71458d396ab4347159cd90a5222576` |
-| pgo_v1521.profdata | `d84dcb9d6e4882944c44bc159500afd2c421b117c456c9cf66b7867a7372de75` |
-| Patch set | `6b1669143fdf58c0ac9eb4984176dec516205f8ae74fb13a85ed668f672868ef` |
+| Turnip-Duo-v15.4.zip | `67f0edacd5130283a80f3b242794c9db9025d6467d0b221d2376ccd6cb3670ee` |
+| libvulkan_freedreno.so | `414808f6932c3116708476bfa9b72b19c40b5e88e8ca2abf45bb6846e65354a4` |
+| Alternate build with `-fno-strict-aliasing` | `4dbdcc365575972f080dfd7f084219fdcbf4f53ce05e20d05f5b486ce3b6b70e` |
+| pgo_v154.profdata | `61b79df5a75f8fb5513273ed5cb9cc4b4efc2c0b741a4f52b299313506f65265` |
+| Patch set | `aebe6088da69067f166a0a3aee152751c1d8b43bca9c5832c9784a4618ee0f02` |
 
 For everyday use, leave the memory mode on automatic. Forcing GMEM caused a GPU timeout during a 14.7 diagnostic run of Breath of the Wild. The 14.8, 14.8.5 and 14.9 game results above use automatic memory selection.
 
@@ -606,6 +603,7 @@ The [release workflow](.github/workflows/turnip_builder.yml) checks the expected
 
 ## Credits & Licenses
 
+* **15.4 contributions** — Emulator audit, patches `e01`–`e19`, updated `56`/`57`, standalone v15.4 hardware verification suite, refreshed `pgo_v154.profdata`, and Duo A/B testing by `chendo24` with Antigravity. [Upstream Mesa, `bmdhacks`, Peanuts Native, and `Alliance-Sky`](benchmarks/15.4.md#sources) for the original fixes and analyses behind the backports.
 * **15.3 contributions** — Driver changes, device tests and measurements by `chendo24` with **Claude** (Claude Code). [Mesa, `bmdhacks` and the Armada project](benchmarks/15.3.md#sources) for the original work behind five of the ten patches.
 * **15.2.1 contributions** — Driver changes, log tools and testing on the Retroid Pocket Duo by `chendo24` with OpenAI Codex. [Test data and methods](benchmarks/15.2.1.md)
 * **15.1 contributions** — Patches `b01`–`b05`, Full-LTO PGO refresh, and Duo verification by `chendo24` with **Gemini Neon**.

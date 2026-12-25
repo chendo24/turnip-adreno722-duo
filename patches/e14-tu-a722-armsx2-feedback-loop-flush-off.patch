@@ -1,0 +1,21 @@
+From: Turnip Duo v15.4 (A/B T1-3)
+Subject: [PATCH] tu: default tu_feedback_loop_flush off on Adreno 722 for A/B testing
+
+ARMSX2 keeps TrustsGeneration2OrderingOnA7xx(722) == false and emits its own
+explicit per-draw barriers on Adreno 722. Disable the driconf default on A722
+(0x43020100) while keeping TU_FEEDBACK_LOOP_FLUSH=1 override for controlled A/B.
+---
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 3820117..b77081e 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3062,7 +3062,8 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+ 
+    device->feedback_loop_flush =
+       debug_get_bool_option("TU_FEEDBACK_LOOP_FLUSH",
+-                            physical_device->instance->drirc.misc.feedback_loop_flush);
++                            physical_device->instance->drirc.misc.feedback_loop_flush &&
++                            (uint32_t)physical_device->dev_id.chip_id != 0x43020100);
+    device->allow_mutable_rgba8_tiling =
+       debug_get_bool_option("TU_ALLOW_MUTABLE_RGBA8_TILING",
+                             physical_device->instance->drirc.misc.allow_mutable_rgba8_tiling);

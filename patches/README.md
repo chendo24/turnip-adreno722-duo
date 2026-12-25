@@ -73,7 +73,7 @@ BUILD_VERSION=test PATCH_ONLY=1 BUILD_TARGET=glibc bash turnip_builder.sh   # in
 This clones Mesa and applies everything, then stops before downloading the
 NDK or compiling.
 
-## Active patch list (144 applied patches and one read-only guard)
+## Active patch list (163 applied patches and one read-only guard)
 
 | Patch | Purpose |
 |---|---|
@@ -111,8 +111,8 @@ NDK or compiling.
 | `48-tu-stencil-lrz-per-draw.patch` | Disable LRZ writes per draw for read-only stencil tests. A later stencil write or clear in the pass also invalidates the earlier assumption. |
 | `49-tu-ir3-skip-unneeded-safe-const-variant.patch` | Defer monolithic `safe_const_variant` until >512 const overflow, clean `deferred_ir3[]` teardown, `empty_fs_fdm` constlen accounting |
 | `50-tu-bind-pipeline-static-dedup-and-push-template.patch` | Fix `tu_CmdBindPipeline` static-state ping-pong and deduplicate push-descriptor template updates |
-| `56-fd722-blob.py` | Inherited `a722_raw_magic_regs` (37 entries from `sherft2607/turnip-adreno722-duo`), `enable_tp_ubwc_flag_hint = False`, `QCTDD11168486 = True` |
-| `57-fd722-duo.py` | Read-only build guard verifying FD722 / `a7xx_gen1` hardware invariants |
+| `56-fd722-blob.py` | Inherited `a722_raw_magic_regs` (38 entries including `RB_RBP_CNTL = 0x0`), `tile_align_w = 32`, `has_bv = False`, `enable_tp_ubwc_flag_hint = False`, `QCTDD11168486 = True` |
+| `57-fd722-duo.py` | Read-only build guard verifying FD722 / `a7xx_gen1` hardware invariants (`tile_align_w = 32`, `has_bv = False`, `RB_RBP_CNTL = 0x0`, GMEM/CCU/shared-mem bounds) |
 | `58-tu-no-force-sample-interp.patch` | Keep `force_sample_shading` under `sampleShadingEnable`; scope `tu_no_force_sample_interp` via `^(Eden\|yuzu\|citron\|sudachi\|suyu)( .*)?$\|^nxnative$` (`V4-1`) |
 | `59-vk-android-release-fence-deferred.patch` | Bounded monotonic condvar wait (`MESA_VK_ANB_DEFERRED_WAIT_MS`, default 2000 ms) with soft fallback (`*pNativeFenceFd = -1`, `VK_SUCCESS`) and real error mapping (`V4-7`) |
 | `60-vk-android-nv21-p010.patch` | Bit-30-tagged NV21 Cr/Cb swizzle and Vulkan P010 format/view/plane mappings |
@@ -222,3 +222,22 @@ NDK or compiling.
 | `d08-tu-clean-caches-after-a-split-render-pass.patch` | Write the color and depth caches back after a render pass that spans several command buffers. |
 | `d09-tu-reset-early-preambles-at-every-render-pass.patch` | Backport Mesa MR `!42153` (Connor Abbott): reset the early shader preambles at the start of every render pass. |
 | `d10-tu-duo-log-version-15-3.patch` | Report version 15.3 in the game log. The builder warns that this patch made no changes, but it is applied. The check does not look inside files that an earlier patch added. |
+| `e01-tu-a722-mr47662-tile32-nobv.patch` | Backport Mesa MR `!47662` (`b374f8b63e` + `65dba12a48`): `32x16` GMEM tile alignment and `has_bv = False` on Adreno 710/720/722, skipping BV bin preamble setup while keeping `d05` RB restore as defense-in-depth. |
+| `e02-tu-share-shader-const-state-mr47740.patch` | Backport Mesa MR `!47740` (`17a9f745`): reference `tu_const_state` from pipeline shaders instead of copying by value, shrinking `tu_graphics_pipeline` (-76%) and `tu_compute_pipeline` (-89%). |
+| `e03-tu-fix-feedback-loop-color-aspect.patch` | Mask feedback-loop flush check in `tu6_draw_common()` with `VK_IMAGE_ASPECT_COLOR_BIT` so depth-only feedback loops do not trigger redundant color CCU cleans and WFIs. |
+| `e04-tu-kgsl-ib-4gb-rollover-and-sparse-leak.patch` | Backport Mesa MR `!47741` (`ab1c3737` + `5ebb1052`): allocate all executable `tu_cs` BOs with `TU_BO_ALLOC_FORCE_32BIT` to avoid CP preemption 4 GiB rollover bugs and fix a KGSL sparse BO leak on map failure. |
+| `e05-ir3-a7xx-divergent-subvec4-fs-ubo-ldc.patch` | Widen divergent indirect sub-vec4 32-bit fragment-shader UBO `ldc` loads to `ldc.offset0.4` on Adreno 7xx (`TU_UBO_SUBVEC4_LDC=0` / `IR3_NO_UBO_SUBVEC4_LDC=1` opt-out, hashed into shader cache key). |
+| `e06-ir3-legalize-mark-helpers-shfl-movs.patch` | Keep helper invocations alive across `OPC_SHFL` and `OPC_MOVS` (`instr_mark_helpers()`) and enable all four quad helper lanes (`need_full_quad` / `LODPIXMASK`) when a fragment shader already enables helpers (`need_pixlod`) and executes `OPC_SHFL` or `OPC_MOVS`. |
+| `e07-ir3-tu-reduce-android-scudo-vmas.patch` | Cut Android Scudo secondary VMA pressure during heavy shader compilation: Mesa MR `!47665` (`ir3_spill` packed next-use), single-slab `ir3_liveness` bitsets, and a `<= 2` concurrency cap on Patch 89 cold-start preview translations. |
+| `e08-ir3-nir-fdl-crash-and-overflow-fixes.patch` | Backport upstream compiler and layout crash fixes: Mesa MR `!47634` (`ir3_spill` partial overlap), MR `!46706` (`ir3_merge_regs` tied atomic), `b4028af630` (`nir_opt_reassociate`), `67b20b5606` (`vk_meta_blit_resolve` assert), and MR `!47010` Commit 1 (64-bit `fdl_slice`). |
+| `e09-vk-timeline-signal-device-lost-guard.patch` | Add early `vk_device_is_lost()` guards in `vk_common_SignalSemaphore`, `vk_sync_timeline_signal_locked`, and `vk_queue_flush` so host timeline signaling after device loss returns `VK_ERROR_DEVICE_LOST` cleanly. |
+| `e10-tu-melonds-mutable-rgba8-tiling.patch` | Add `^melonDS$` driconf option `tu_allow_mutable_rgba8_tiling` keeping `TILE6_3` tiling (UBWC off for `UINT`, UBWC on for `UNORM`/`SRGB`) on mutable 32-bpp `R8G8B8A8` images without a format list, with a defensive view-swap check. |
+| `e11-tu-parallel-compile-queue-melonds-ppsspp.patch` | Extend Patch 70 parallel VS+FS `compile_queue` to `melonDS` and `PPSSPP` on Adreno 722 while keeping Patches 85/89 `library_stages` strictly `nxnative`-only. |
+| `e12-tu-gralloc-duo-ubwc-and-driconf-hygiene.patch` | Add Android 16 Duo `ints[2]` fallback UBWC detection in `u_gralloc_fallback` (`bmdhacks` `85e4b14e33`) and backport upstream driconf entries for Ubisoft Anvil (`ec5742c870`), Assassin's Creed Syndicate (`9677ca31ef`), and `^tlou-ii(-l)?[.]exe$` (`dbcd637462`). |
+| `e13-tu-duo-log-version-15-4.patch` | Report version 15.4 in the game log. The builder warns that this patch made no changes, but it is applied. |
+| `e14-tu-a722-armsx2-feedback-loop-flush-off.patch` | Default `tu_feedback_loop_flush` off on Adreno 722 for `^(PCSX2\|ARMSX2)` (ARMSX2 emits explicit barriers on A722; `TU_FEEDBACK_LOOP_FLUSH=1` still forces it on). |
+| `e15-tu-autotune-a722-replay-settle-scoped.patch` | Driconf-scoped A722 autotuner draw-replay cost (`1800 * draws * (bins - 1)`) and 1-in-32 `SETTLE` cadence for `^(PCSX2\|ARMSX2)` and `^Dolphin Emulator$` (`tu_a722_replay_settle`, cached once in `tu_autotune` init). |
+| `e16-tu-melonds-second-graphics-queue.patch` | Enable `tu_second_graphics_queue` for `^melonDS$` so WatermelonDS can use its dedicated present queue with zero concurrent-binning penalty on Adreno 722 (`has_bv = False`). |
+| `e17-tu-vk-khr-maintenance10-mr46726.patch` | Backport Mesa MR `!46726` (`VK_KHR_maintenance10`, including A7xx overlap-flush, depth/stencil feedback late-Z, and depth/stencil resolve averaging fixes). |
+| `e18-tu-lockfree-shader-binary-copy-mr47572.patch` | Backport Mesa MR `!47572` (`5775319f` + `b7f3f23c34`): 4-slot suballocator pool and copying shader binaries outside the suballocator lock. |
+| `e19-tu-a722-nxnative-queried-hardening.patch` | Harden Adreno 722 (`0x43020100`) `nxnative` occlusion-queried render passes: include 1-tile queried depth-only (`c13`) and 1-color+depth (`c22`) stores on the direct path (leaving MRT/color-only untouched), restore the pre-`d01` end-of-pass CCU/UCHE flush + WFI on `nxnative` queried SYSMEM passes while preserving `d02` OQ batching, and cache `device->is_a722_nxnative` once in `tu_CreateDevice()`. |

@@ -1,0 +1,24 @@
+From: Turnip Duo v15.4 (A/B T2-2)
+Subject: [PATCH] tu: enable tu_second_graphics_queue for melonDS (WatermelonDS dual-screen A/B)
+
+Enable Patch a04's dedicated 2nd KGSL graphics queue for ^melonDS$ so
+WatermelonDS's PresentQueueDedicated path can be A/B tested on Retroid Pocket
+Duo (A722 has has_bv = False, so dual queues incur zero CB penalty).
+---
+diff --git a/src/freedreno/vulkan/00-turnip-defaults.conf b/src/freedreno/vulkan/00-turnip-defaults.conf
+index e6e536a..cec492b 100644
+--- a/src/freedreno/vulkan/00-turnip-defaults.conf
++++ b/src/freedreno/vulkan/00-turnip-defaults.conf
+@@ -90,8 +90,11 @@
+             <!-- WatermelonDS creates mutable 32-bpp R8G8B8A8_UINT texture
+                  arrays (viewed as UINT/UNORM) and R8G8B8A8_UNORM RetroArch
+                  targets (viewed as UNORM/SRGB) without a format list. All
+-                 views use WZYX swap so TILE6_3 macro-tiling is bit-exact. -->
++                 views use WZYX swap so TILE6_3 macro-tiling is bit-exact.
++                 Offer a second graphics queue for dual-screen PresentQueue
++                 (zero CB penalty on A722 since has_bv = False). -->
+             <option name="tu_allow_mutable_rgba8_tiling" value="true" />
++            <option name="tu_second_graphics_queue" value="true" />
+         </engine>
+         <engine engine_name_match="Kex Engine">
+             <!-- https://gitlab.freedesktop.org/mesa/mesa/-/issues/5437 -->

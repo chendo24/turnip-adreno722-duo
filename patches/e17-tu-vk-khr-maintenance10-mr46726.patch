@@ -1,0 +1,1419 @@
+From: Karmjit Mahil <karmjit.mahil@igalia.com>
+Subject: [PATCH] tu: implement VK_KHR_maintenance10 and A7xx feedback/DS-resolve fixes (MR !46726)
+
+Backport Mesa MR !46726 (all 9 driver commits, omitting docs/ files) rebased
+cleanly over Turnip Duo v15.4 Tier 1 (reconciled with b01/e03/c10 feedback-loop
+tracking, 48/a15 LRZ, a16 generic clear loop hoisting, 47 dynamic_gmem_cache,
+and disjoint from patch-compiler e08 freedreno_layout.h 64-bit slice offsets):
+- Track dynamic input attachment feedback (6f21db67)
+- Use feedback flag for DS late-Z & stencil LRZ decisions (fdd3857e04)
+- Avoid FLUSH_PER_OVERLAP_AND_OVERWRITE without input feedback (bfb5ada4b3)
+- Remove A7XX hardcoding & fix DS resolve averaging/sample0 (afbe4405, 3bfe84c9d4)
+- Support resolve sRGB transfer function control, format features & ext (4ff9457a..e4b9a9be)
+---
+diff --git a/src/freedreno/fdl/fd6_view.cc b/src/freedreno/fdl/fd6_view.cc
+index 4985c91..ab53b3f 100644
+--- a/src/freedreno/fdl/fd6_view.cc
++++ b/src/freedreno/fdl/fd6_view.cc
+@@ -462,6 +462,7 @@ fdl6_view_init(struct fdl6_view *view, const struct fdl_layout **layouts,
+ 
+    bool samples_average =
+       layout->nr_samples > 1 &&
++      !args->sample0_only &&
+       !util_format_is_pure_integer(args->format) &&
+       !util_format_is_depth_or_stencil(args->format);
+ 
+diff --git a/src/freedreno/fdl/freedreno_layout.h b/src/freedreno/fdl/freedreno_layout.h
+index 964d35e..194393a 100644
+--- a/src/freedreno/fdl/freedreno_layout.h
++++ b/src/freedreno/fdl/freedreno_layout.h
+@@ -416,6 +416,8 @@ struct fdl_view_args {
+    uint32_t filter_center_x;
+    uint32_t filter_center_y;
+    uint32_t filter_num_phases;
++
++   bool sample0_only;
+ };
+ 
+ #define FDL6_TEX_CONST_DWORDS 16
+diff --git a/src/freedreno/registers/adreno/a6xx.xml b/src/freedreno/registers/adreno/a6xx.xml
+index df2b3e8..85e4978 100644
+--- a/src/freedreno/registers/adreno/a6xx.xml
++++ b/src/freedreno/registers/adreno/a6xx.xml
+@@ -2614,6 +2614,7 @@ by a particular renderpass/blit.
+ 
+ 	<reg32 offset="0x88d4" name="RB_RESOLVE_WINDOW_OFFSET" type="a6xx_reg_xy" usage="resolve"/>
+ 	<reg32 offset="0x88d5" name="RB_RESOLVE_GMEM_BUFFER_INFO" usage="resolve">
++		<bitfield name="SRGB" pos="0" type="boolean" variants="A8XX-"/>
+ 		<bitfield name="SAMPLES" low="3" high="4" type="a3xx_msaa_samples"/>
+ 	</reg32>
+ 	<reg32 offset="0x88d6" name="RB_RESOLVE_GMEM_BUFFER_BASE" low="12" high="31" shr="12" usage="resolve"/>
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index 183232b..7893578 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -2359,15 +2359,19 @@ pack_blit_event_clear_value(const VkClearValue *val, enum pipe_format format, ui
+ #undef PACK_F
+ }
+ 
++template <chip CHIP>
+ static void
+ event_blit_setup(struct tu_cs *cs,
+                  uint32_t buffer_id,
+                  const struct tu_render_pass_attachment *att,
+                  enum a6xx_blit_event_type blit_event_type,
+-                 uint32_t clear_mask)
++                 uint32_t clear_mask,
++                 bool apply_transfer_function)
+ {
++   const bool avg_linear = CHIP >= A8XX && apply_transfer_function && vk_format_is_srgb(att->format);
++
+    tu_cs_emit_regs(
+-      cs, A6XX_RB_RESOLVE_GMEM_BUFFER_INFO(tu_msaa_samples(att->samples)));
++      cs, A6XX_RB_RESOLVE_GMEM_BUFFER_INFO(.srgb = avg_linear, .samples = tu_msaa_samples(att->samples)));
+ 
+    tu_cs_emit_pkt4(cs, REG_A6XX_RB_RESOLVE_CNTL_0, 1);
+    tu_cs_emit(cs, 0);
+@@ -2413,6 +2417,7 @@ event_blit_run(struct tu_cmd_buffer *cmd,
+    tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_RESOLVE);
+ }
+ 
++template <chip CHIP>
+ static void
+ tu7_generic_layer_clear_setup(struct tu_cmd_buffer *cmd,
+                               struct tu_cs *cs,
+@@ -2431,9 +2436,10 @@ tu7_generic_layer_clear_setup(struct tu_cmd_buffer *cmd,
+    tu_cs_emit_pkt4(cs, REG_A6XX_RB_RESOLVE_CLEAR_COLOR_DW0, 4);
+    tu_cs_emit_array(cs, clear_vals, 4);
+ 
+-   event_blit_setup(cs, buffer_id, att, BLIT_EVENT_CLEAR, clear_mask);
++   event_blit_setup<CHIP>(cs, buffer_id, att, BLIT_EVENT_CLEAR, clear_mask, false);
+ }
+ 
++template <chip CHIP>
+ static void
+ tu7_generic_layer_clear(struct tu_cmd_buffer *cmd,
+                         struct tu_cs *cs,
+@@ -2452,11 +2458,11 @@ tu7_generic_layer_clear(struct tu_cmd_buffer *cmd,
+    const struct fdl6_view *fdl_view = tu_image_view_fdl_view(iview, separate_stencil);
+ 
+    if (emit_setup) {
+-      tu7_generic_layer_clear_setup(cmd, cs, buffer_id, format, clear_mask,
+-                                    value, a);
++      tu7_generic_layer_clear_setup<CHIP>(cmd, cs, buffer_id, format, clear_mask,
++                                          value, a);
+    }
+ 
+-   event_blit_run<A7XX>(cmd, cs, att, fdl_view, layer, separate_stencil);
++   event_blit_run<CHIP>(cmd, cs, att, fdl_view, layer, separate_stencil);
+ }
+ 
+ template <chip CHIP>
+@@ -2473,6 +2479,7 @@ struct tu7_generic_clear_state {
+ };
+ 
+ /* Resolve-group IDs are constant for one attachment and aspect mask. */
++template <chip CHIP>
+ static struct tu7_generic_clear_state
+ tu7_generic_clear_state_init(struct tu_resolve_group *resolve_group,
+                              const struct tu_render_pass_attachment *att,
+@@ -2488,16 +2495,16 @@ tu7_generic_clear_state_init(struct tu_resolve_group *resolve_group,
+ 
+    if (state.separate_depth_stencil) {
+       if (aspect_mask & VK_IMAGE_ASPECT_DEPTH_BIT) {
+-         state.buffer_id = tu_resolve_group_include_buffer<A7XX>(
++         state.buffer_id = tu_resolve_group_include_buffer<CHIP>(
+             resolve_group, VK_FORMAT_D32_SFLOAT);
+       }
+       if (aspect_mask & VK_IMAGE_ASPECT_STENCIL_BIT) {
+-         state.stencil_buffer_id = tu_resolve_group_include_buffer<A7XX>(
++         state.stencil_buffer_id = tu_resolve_group_include_buffer<CHIP>(
+             resolve_group, VK_FORMAT_S8_UINT);
+       }
+    } else {
+       state.buffer_id =
+-         tu_resolve_group_include_buffer<A7XX>(resolve_group, att->format);
++         tu_resolve_group_include_buffer<CHIP>(resolve_group, att->format);
+    }
+ 
+    return state;
+@@ -2745,7 +2752,8 @@ tu_image_view_copy_blit(struct fdl6_view *iview,
+                         enum pipe_format format,
+                         const VkImageSubresourceLayers *subres,
+                         uint32_t layer,
+-                        bool z_scale)
++                        bool z_scale = false,
++                        bool sample0_only = false)
+ {
+    VkImageAspectFlags aspect_mask = subres->aspectMask;
+ 
+@@ -2769,21 +2777,11 @@ tu_image_view_copy_blit(struct fdl6_view *iview,
+       },
+       .format = tu_format_for_aspect(format, aspect_mask),
+       .type = z_scale ? FDL_VIEW_TYPE_3D : FDL_VIEW_TYPE_2D,
++      .sample0_only = sample0_only,
+    };
+    fdl6_view_init<CHIP>(iview, &layout, &args, false);
+ }
+ 
+-template<chip CHIP>
+-static void
+-tu_image_view_copy(struct fdl6_view *iview,
+-                   struct tu_image *image,
+-                   enum pipe_format format,
+-                   const VkImageSubresourceLayers *subres,
+-                   uint32_t layer)
+-{
+-   tu_image_view_copy_blit<CHIP>(iview, image, format, subres, layer, false);
+-}
+-
+ /* Both directions copy the four bytes of each pixel using the original
+  * color format. Only an uncompressed linear view is ever reinterpreted.
+  */
+@@ -2797,7 +2795,7 @@ tu_blit_citra_shadow(struct tu_cmd_buffer *cmd,
+    const enum pipe_format format = PIPE_FORMAT_R8G8B8A8_UNORM;
+    const VkImageSubresourceLayers layer = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    struct fdl6_view color, linear;
+-   tu_image_view_copy<CHIP>(&color, shadow->image, format, &layer, 0);
++   tu_image_view_copy_blit<CHIP>(&color, shadow->image, format, &layer, 0);
+    const struct fdl_layout *layout = &shadow->layout;
+    const struct fdl_view_args args = {
+       .iova = shadow->bo->iova,
+@@ -2821,15 +2819,50 @@ tu_blit_citra_shadow(struct tu_cmd_buffer *cmd,
+ }
+ TU_GENX(tu_blit_citra_shadow);
+ 
++static inline enum pipe_format
++tu_resolve_format(enum pipe_format format, bool apply_transfer_function)
++{
++   return apply_transfer_function ? format : util_format_linear(format);
++}
++
+ template<chip CHIP>
+ static void
+-tu_image_view_blit(struct fdl6_view *iview,
+-                   struct tu_image *image,
+-                   const VkImageSubresourceLayers *subres,
+-                   uint32_t layer)
+-{
+-   enum pipe_format format = tu_aspects_to_plane(image->vk.format, subres->aspectMask);
+-   tu_image_view_copy_blit<CHIP>(iview, image, format, subres, layer, false);
++tu_resolve_view(struct fdl6_view *view,
++                struct tu_image *image,
++                enum pipe_format format,
++                VkImageAspectFlags aspect_mask,
++                const VkImageSubresourceLayers *subres,
++                uint32_t layer)
++{
++   const VkImageSubresourceLayers aspect_subres = {
++      .aspectMask = aspect_mask,
++      .mipLevel = subres->mipLevel,
++      .baseArrayLayer = subres->baseArrayLayer,
++      .layerCount = subres->layerCount,
++   };
++   const bool sample0_only = vk_format_is_depth_or_stencil(image->vk.format);
++
++   tu_image_view_copy_blit<CHIP>(view, image, format, &aspect_subres, layer, false, sample0_only);
++}
++
++template <chip CHIP>
++static const struct fdl6_view *
++tu_blit_fdl_view(const struct tu_image_view *iview,
++                 bool stencil,
++                 enum pipe_format format,
++                 struct fdl6_view *fdl_view_out)
++{
++   if (!vk_format_is_srgb(iview->vk.format) || util_format_is_srgb(format))
++      return tu_image_view_fdl_view(iview, stencil);
++
++   const VkImageSubresourceLayers subres = {
++      .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++      .mipLevel = iview->vk.base_mip_level,
++      .baseArrayLayer = iview->vk.base_array_layer,
++      .layerCount = 1,
++   };
++   tu_image_view_copy_blit<CHIP>(fdl_view_out, iview->image, format, &subres, 0);
++   return fdl_view_out;
+ }
+ 
+ template <chip CHIP>
+@@ -2965,16 +2998,15 @@ tu6_blit_image(struct tu_cmd_buffer *cmd,
+    }
+ 
+    struct fdl6_view dst, src;
+-   tu_image_view_blit<CHIP>(
+-      &dst, dst_image, &info->dstSubresource,
+-      MIN2(info->dstOffsets[0].z, info->dstOffsets[1].z));
++   tu_image_view_copy_blit<CHIP>(&dst, dst_image, dst_format, &info->dstSubresource,
++                                 MIN2(info->dstOffsets[0].z, info->dstOffsets[1].z));
+ 
+    if (z_scale) {
+       tu_image_view_copy_blit<CHIP>(&src, src_image, src_format,
+                                     &info->srcSubresource, 0, true);
+       ops->src(cmd, cs, &src, 0, filter, dst_format);
+    } else {
+-      tu_image_view_blit<CHIP>(&src, src_image, &info->srcSubresource, info->srcOffsets[0].z);
++      tu_image_view_copy_blit<CHIP>(&src, src_image, src_format, &info->srcSubresource, info->srcOffsets[0].z);
+    }
+ 
+    for (uint32_t i = 0; i < layers; i++) {
+@@ -3113,8 +3145,7 @@ tu_copy_buffer_to_image(struct tu_cmd_buffer *cmd,
+               static_cast<VkSampleCountFlagBits>(dst_image->layout[0].nr_samples));
+ 
+    struct fdl6_view dst;
+-   tu_image_view_copy<CHIP>(&dst, dst_image, dst_format,
+-                            &info->imageSubresource, offset.z);
++   tu_image_view_copy_blit<CHIP>(&dst, dst_image, dst_format, &info->imageSubresource, offset.z);
+ 
+    for (uint32_t i = 0; i < layers; i++) {
+       ops->dst(cs, &dst, i, src_format);
+@@ -3350,8 +3381,7 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
+               VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_1_BIT);
+ 
+    struct fdl6_view src;
+-   tu_image_view_copy<CHIP>(&src, src_image, src_format,
+-                            &info->imageSubresource, offset.z);
++   tu_image_view_copy_blit<CHIP>(&src, src_image, src_format, &info->imageSubresource, offset.z);
+ 
+    for (uint32_t i = 0; i < layers; i++) {
+       ops->src(cmd, cs, &src, i, VK_FILTER_NEAREST, dst_format);
+@@ -3681,8 +3711,8 @@ tu_copy_image_to_image(struct tu_cmd_buffer *cmd,
+    struct fdl6_view dst, src;
+ 
+    if (use_staging_blit) {
+-      tu_image_view_copy<CHIP>(&dst, dst_image, dst_format, &info->dstSubresource, dst_offset.z);
+-      tu_image_view_copy<CHIP>(&src, src_image, src_format, &info->srcSubresource, src_offset.z);
++      tu_image_view_copy_blit<CHIP>(&dst, dst_image, dst_format, &info->dstSubresource, dst_offset.z);
++      tu_image_view_copy_blit<CHIP>(&src, src_image, src_format, &info->srcSubresource, src_offset.z);
+ 
+       struct fdl_layout staging_layout = { 0 };
+       VkOffset3D staging_offset = { 0 };
+@@ -3781,8 +3811,8 @@ tu_copy_image_to_image(struct tu_cmd_buffer *cmd,
+          ops->run(cmd, cs);
+       }
+    } else {
+-      tu_image_view_copy<CHIP>(&dst, dst_image, dst_format, &info->dstSubresource, dst_offset.z);
+-      tu_image_view_copy<CHIP>(&src, src_image, src_format, &info->srcSubresource, src_offset.z);
++      tu_image_view_copy_blit<CHIP>(&dst, dst_image, dst_format, &info->dstSubresource, dst_offset.z);
++      tu_image_view_copy_blit<CHIP>(&src, src_image, src_format, &info->srcSubresource, src_offset.z);
+ 
+       if (bounds) {
+          tu_emit_cache_flush_ccu<CHIP>(cmd, cs, TU_CMD_CCU_SYSMEM);
+@@ -4376,44 +4406,65 @@ tu_CmdResolveImage2(VkCommandBuffer commandBuffer,
+    trace_start_resolve_image(&cmd->trace, &cmd->cs, cmd, src_image->vk.format,
+                              dst_image->vk.format);
+ 
+-   enum pipe_format src_format =
+-      vk_format_to_pipe_format(src_image->vk.format);
+-   enum pipe_format dst_format =
+-      vk_format_to_pipe_format(dst_image->vk.format);
++   bool apply_transfer_function = cmd->device->physical_device->info->chip >= A8XX;
++   const VkResolveImageModeInfoKHR *mode_info =
++      vk_find_struct_const(pResolveImageInfo->pNext, RESOLVE_IMAGE_MODE_INFO_KHR);
++   if (mode_info) {
++      if (mode_info->flags & VK_RESOLVE_IMAGE_SKIP_TRANSFER_FUNCTION_BIT_KHR)
++         apply_transfer_function = false;
++      else if (mode_info->flags & VK_RESOLVE_IMAGE_ENABLE_TRANSFER_FUNCTION_BIT_KHR)
++         apply_transfer_function = true;
++   }
++
++   const VkFormat vk_src_format = src_image->vk.format;
++   const VkFormat vk_dst_format = dst_image->vk.format;
+ 
+-   VkSampleCountFlagBits src_samples =
+-      static_cast<VkSampleCountFlagBits>(src_image->layout[0].nr_samples);
+-   bool shader_resolve = !r2d_can_resolve(cmd->device, src_image->vk.format);
++   /* D32_SFLOAT_S8_UINT is stored as a depth plane and a separate stencil
++    * plane, so it is resolved one aspect at a time; every other format is a
++    * single plane, even when it covers both aspects (D24S8).
++    */
++   const bool separate_ds = vk_src_format == VK_FORMAT_D32_SFLOAT_S8_UINT;
++   const uint32_t plane_count = separate_ds ? 2 : 1;
++
++   bool shader_resolve = !r2d_can_resolve(cmd->device, vk_src_format);
+    const struct blit_ops *ops =
+       shader_resolve ? &r3d_ops<CHIP> : &r2d_ops<CHIP>;
+ 
+-   ops->setup(cmd, cs, src_format, dst_format,
+-              VK_IMAGE_ASPECT_COLOR_BIT, 0, false, dst_image->layout[0].ubwc, 
+-              shader_resolve ? src_samples : VK_SAMPLE_COUNT_1_BIT,
+-              VK_SAMPLE_COUNT_1_BIT);
++   for (uint32_t plane = 0; plane < plane_count; plane++) {
++      const VkImageAspectFlags plane_aspects =
++         separate_ds ? (plane == 0 ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_STENCIL_BIT)
++                     : vk_format_aspects(vk_src_format);
+ 
+-   for (uint32_t i = 0; i < pResolveImageInfo->regionCount; ++i) {
+-      const VkImageResolve2 *info = &pResolveImageInfo->pRegions[i];
+-      uint32_t layers = MAX2(info->extent.depth,
+-                             vk_image_subresource_layer_count(&dst_image->vk,
+-                                                              &info->dstSubresource));
++      const enum pipe_format src_format =
++         tu_resolve_format(tu_aspects_to_plane(vk_src_format, plane_aspects), apply_transfer_function);
++      const enum pipe_format dst_format =
++         tu_resolve_format(tu_aspects_to_plane(vk_dst_format, plane_aspects), apply_transfer_function);
+ 
+-      /* TODO: aspect masks possible ? */
++      VkSampleCountFlagBits src_samples = static_cast<VkSampleCountFlagBits>(src_image->layout[plane].nr_samples);
+ 
+-      coords(ops, cmd, cs, info->dstOffset, info->srcOffset, info->extent);
++      ops->setup(cmd, cs, src_format, dst_format, VK_IMAGE_ASPECT_COLOR_BIT, 0, false, dst_image->layout[plane].ubwc,
++                 shader_resolve ? src_samples : VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_1_BIT);
+ 
+-      struct fdl6_view dst, src;
+-      tu_image_view_blit<CHIP>(&dst, dst_image, &info->dstSubresource, info->dstOffset.z);
+-      tu_image_view_blit<CHIP>(&src, src_image, &info->srcSubresource, info->srcOffset.z);
++      for (uint32_t i = 0; i < pResolveImageInfo->regionCount; ++i) {
++         const VkImageResolve2 *info = &pResolveImageInfo->pRegions[i];
++         uint32_t layers =
++            MAX2(info->extent.depth, vk_image_subresource_layer_count(&dst_image->vk, &info->dstSubresource));
+ 
+-      for (uint32_t i = 0; i < layers; i++) {
+-         ops->src(cmd, cs, &src, i, VK_FILTER_NEAREST, dst_format);
+-         ops->dst(cs, &dst, i, src_format);
+-         ops->run(cmd, cs);
++         coords(ops, cmd, cs, info->dstOffset, info->srcOffset, info->extent);
++
++         struct fdl6_view dst, src;
++         tu_resolve_view<CHIP>(&dst, dst_image, dst_format, plane_aspects, &info->dstSubresource, info->dstOffset.z);
++         tu_resolve_view<CHIP>(&src, src_image, src_format, plane_aspects, &info->srcSubresource, info->srcOffset.z);
++
++         for (uint32_t i = 0; i < layers; i++) {
++            ops->src(cmd, cs, &src, i, VK_FILTER_NEAREST, dst_format);
++            ops->dst(cs, &dst, i, src_format);
++            ops->run(cmd, cs);
++         }
+       }
+-   }
+ 
+-   ops->teardown(cmd, cs);
++      ops->teardown(cmd, cs);
++   }
+ 
+    /* The 3D path leaves its own pipeline bound. */
+    if (ops == &r3d_ops<CHIP>)
+@@ -4440,7 +4491,8 @@ resolve_sysmem(struct tu_cmd_buffer *cmd,
+                bool per_layer_rect,
+                const VkRect2D *rect,
+                bool src_separate_ds,
+-               bool dst_separate_ds)
++               bool dst_separate_ds,
++               bool apply_transfer_function)
+ {
+    const struct blit_ops *ops = &r2d_ops<CHIP>;
+ 
+@@ -4452,14 +4504,16 @@ resolve_sysmem(struct tu_cmd_buffer *cmd,
+ 
+    trace_start_sysmem_resolve(&cmd->rp_trace, cs, cmd, vk_dst_format);
+ 
+-   enum pipe_format src_format = vk_format_to_pipe_format(vk_src_format);
+-   enum pipe_format dst_format = vk_format_to_pipe_format(vk_dst_format);
++   enum pipe_format src_format = tu_resolve_format(vk_format_to_pipe_format(vk_src_format), apply_transfer_function);
++   enum pipe_format dst_format = tu_resolve_format(vk_format_to_pipe_format(vk_dst_format), apply_transfer_function);
+ 
+    bool src_separate_stencil =
+       src_separate_ds && (vk_src_format == VK_FORMAT_S8_UINT || vk_dst_format == VK_FORMAT_S8_UINT);
+    bool dst_separate_stencil = dst_separate_ds && (vk_dst_format == VK_FORMAT_S8_UINT);
+-   const struct fdl6_view *src_fdl_view = tu_image_view_fdl_view(src, src_separate_stencil);
+-   const struct fdl6_view *dst_fdl_view = tu_image_view_fdl_view(dst, dst_separate_stencil);
++
++   struct fdl6_view src_view, dst_view;
++   const struct fdl6_view *src_fdl_view = tu_blit_fdl_view<CHIP>(src, src_separate_stencil, src_format, &src_view);
++   const struct fdl6_view *dst_fdl_view = tu_blit_fdl_view<CHIP>(dst, dst_separate_stencil, dst_format, &dst_view);
+ 
+    ops->setup(cmd, cs, src_format, dst_format,
+               VK_IMAGE_ASPECT_COLOR_BIT, 0, false, dst_fdl_view->ubwc_enabled,
+@@ -4502,7 +4556,8 @@ tu_resolve_sysmem(struct tu_cmd_buffer *cmd,
+                   uint32_t layer_mask,
+                   uint32_t layers,
+                   bool per_layer_rect,
+-                  const VkRect2D *rect)
++                  const VkRect2D *rect,
++                  bool apply_transfer_function)
+ {
+    assert(src->vk.format == dst->vk.format ||
+           (vk_format_is_depth_or_stencil(src->image->vk.format) &&
+@@ -4512,16 +4567,13 @@ tu_resolve_sysmem(struct tu_cmd_buffer *cmd,
+    bool dst_separate_ds = dst->image->vk.format == VK_FORMAT_D32_SFLOAT_S8_UINT;
+ 
+    if (dst_separate_ds) {
+-      resolve_sysmem<CHIP>(cmd, cs, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT,
+-                     src, dst, layer_mask, layers, per_layer_rect, rect,
+-                     src_separate_ds, dst_separate_ds);
+-      resolve_sysmem<CHIP>(cmd, cs, VK_FORMAT_S8_UINT, VK_FORMAT_S8_UINT,
+-                     src, dst, layer_mask, layers, per_layer_rect, rect,
+-                     src_separate_ds, dst_separate_ds);
++      resolve_sysmem<CHIP>(cmd, cs, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT, src, dst, layer_mask, layers,
++                           per_layer_rect, rect, src_separate_ds, dst_separate_ds, apply_transfer_function);
++      resolve_sysmem<CHIP>(cmd, cs, VK_FORMAT_S8_UINT, VK_FORMAT_S8_UINT, src, dst, layer_mask, layers, per_layer_rect,
++                           rect, src_separate_ds, dst_separate_ds, apply_transfer_function);
+    } else {
+-      resolve_sysmem<CHIP>(cmd, cs, src->vk.format, dst->vk.format,
+-                     src, dst, layer_mask, layers, per_layer_rect, rect,
+-                     src_separate_ds, dst_separate_ds);
++      resolve_sysmem<CHIP>(cmd, cs, src->vk.format, dst->vk.format, src, dst, layer_mask, layers, per_layer_rect, rect,
++                           src_separate_ds, dst_separate_ds, apply_transfer_function);
+    }
+ }
+ TU_GENX(tu_resolve_sysmem);
+@@ -4628,7 +4680,7 @@ clear_image_cp_blit(struct tu_cmd_buffer *cmd,
+          .baseArrayLayer = range->baseArrayLayer,
+          .layerCount = 1,
+       };
+-      tu_image_view_copy_blit<CHIP>(&dst, image, format, &subresource, 0, false);
++      tu_image_view_copy_blit<CHIP>(&dst, image, format, &subresource, 0);
+ 
+       for (uint32_t i = 0; i < layer_count; i++) {
+          ops->dst(cs, &dst, i, format);
+@@ -4712,7 +4764,7 @@ clear_image_event_blit(struct tu_cmd_buffer *cmd,
+          .baseArrayLayer = range->baseArrayLayer,
+          .layerCount = 1,
+       };
+-      tu_image_view_copy_blit<A7XX>(&dst, image, format, &subresource, 0, false);
++      tu_image_view_copy_blit<A7XX>(&dst, image, format, &subresource, 0);
+ 
+       for (uint32_t layer = 0; layer < layer_count; layer++) {
+          event_blit_run<A7XX>(cmd, cs, NULL, &dst, layer,
+@@ -5270,8 +5322,7 @@ tu_emit_clear_gmem_attachment(struct tu_cmd_buffer *cmd,
+ 
+    trace_start_gmem_clear(&cmd->rp_trace, cs, cmd, att->format, att->samples);
+ 
+-   tu_cs_emit_regs(cs,
+-                   A6XX_RB_RESOLVE_GMEM_BUFFER_INFO(tu_msaa_samples(att->samples)));
++   tu_cs_emit_regs(cs, A6XX_RB_RESOLVE_GMEM_BUFFER_INFO(.samples = tu_msaa_samples(att->samples)));
+ 
+    enum pipe_format format = vk_format_to_pipe_format(att->format);
+    for_each_layer(i, layer_mask, layers) {
+@@ -5443,6 +5494,7 @@ tu_clear_attachments(struct tu_cmd_buffer *cmd,
+    tu_cond_exec_end(cs);
+ }
+ 
++template <chip CHIP>
+ static void
+ tu7_clear_attachment_generic_single_rect(
+    struct tu_cmd_buffer *cmd,
+@@ -5482,9 +5534,9 @@ tu7_clear_attachment_generic_single_rect(
+ 
+    /* Single-plane clears share the clear color and event setup across layers. */
+    if (!clear_state->separate_depth_stencil) {
+-      tu7_generic_layer_clear_setup(cmd, cs, clear_state->buffer_id,
+-                                    clear_state->format,
+-                                    clear_state->clear_mask, value, a);
++      tu7_generic_layer_clear_setup<CHIP>(cmd, cs, clear_state->buffer_id,
++                                          clear_state->format,
++                                          clear_state->clear_mask, value, a);
+    }
+ 
+    for_each_layer(i, subpass->multiview_mask, rect->layerCount) {
+@@ -5503,21 +5555,21 @@ tu7_clear_attachment_generic_single_rect(
+ 
+       if (clear_state->separate_depth_stencil) {
+          if (clear_att->aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) {
+-            tu7_generic_layer_clear(cmd, cs, clear_state->buffer_id,
+-                                    PIPE_FORMAT_Z32_FLOAT,
+-                                    clear_state->clear_mask, false, layer,
+-                                    value, a, true);
++            tu7_generic_layer_clear<CHIP>(cmd, cs, clear_state->buffer_id,
++                                          PIPE_FORMAT_Z32_FLOAT,
++                                          clear_state->clear_mask, false, layer,
++                                          value, a, true);
+          }
+          if (clear_att->aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) {
+-            tu7_generic_layer_clear(cmd, cs, clear_state->stencil_buffer_id,
+-                                    PIPE_FORMAT_S8_UINT,
+-                                    clear_state->clear_mask, true, layer,
+-                                    value, a, true);
++            tu7_generic_layer_clear<CHIP>(cmd, cs, clear_state->stencil_buffer_id,
++                                          PIPE_FORMAT_S8_UINT,
++                                          clear_state->clear_mask, true, layer,
++                                          value, a, true);
+          }
+       } else {
+-         tu7_generic_layer_clear(cmd, cs, clear_state->buffer_id,
+-                                 clear_state->format, clear_state->clear_mask,
+-                                 false, layer, value, a, false);
++         tu7_generic_layer_clear<CHIP>(cmd, cs, clear_state->buffer_id,
++                                       clear_state->format, clear_state->clear_mask,
++                                       false, layer, value, a, false);
+       }
+    }
+ 
+@@ -5525,6 +5577,7 @@ tu7_clear_attachment_generic_single_rect(
+       tu_cs_set_writeable(cs, false);
+ }
+ 
++template <chip CHIP>
+ static void
+ tu_clear_attachments_generic(struct tu_cmd_buffer *cmd,
+                              uint32_t attachmentCount,
+@@ -5571,17 +5624,17 @@ tu_clear_attachments_generic(struct tu_cmd_buffer *cmd,
+          trace_start_generic_clear(&cmd->rp_trace, cs, cmd, att->format,
+                                    iview->view.ubwc_enabled, att->samples);
+          struct tu7_generic_clear_state state =
+-            tu7_generic_clear_state_init(&resolve_group, att,
+-                                         pAttachments[i].aspectMask);
++            tu7_generic_clear_state_init<CHIP>(&resolve_group, att,
++                                               pAttachments[i].aspectMask);
+          for (unsigned j = 0; j < rectCount; j++) {
+-            tu7_clear_attachment_generic_single_rect(
++            tu7_clear_attachment_generic_single_rect<CHIP>(
+                cmd, cs, &state, &pAttachments[i], a, &pRects[j]);
+          }
+          trace_end_generic_clear(&cmd->rp_trace, cs);
+       }
+    }
+ 
+-   tu_emit_resolve_group<A7XX>(cmd, cs, &resolve_group);
++   tu_emit_resolve_group<CHIP>(cmd, cs, &resolve_group);
+ 
+    TU_CALLX(cmd->device, tu_flush_for_access)(cmd->device, &cmd->state.renderpass_cache, TU_ACCESS_BLIT_WRITE_GMEM, TU_ACCESS_NONE);
+ }
+@@ -5618,7 +5671,7 @@ tu_CmdClearAttachments(VkCommandBuffer commandBuffer,
+         */
+        !(cmd->state.predication_active ||
+          cmd->state.gmem_layout == TU_GMEM_LAYOUT_COUNT)) {
+-      tu_clear_attachments_generic(cmd, attachmentCount, pAttachments, rectCount, pRects);
++      tu_clear_attachments_generic<CHIP>(cmd, attachmentCount, pAttachments, rectCount, pRects);
+    } else {
+       tu_clear_attachments<CHIP>(cmd, attachmentCount, pAttachments,
+                                  rectCount, pRects);
+@@ -5765,6 +5818,7 @@ tu_clear_gmem_attachment(struct tu_cmd_buffer *cmd,
+ }
+ TU_GENX(tu_clear_gmem_attachment);
+ 
++template <chip CHIP>
+ void
+ tu7_generic_clear_attachment(struct tu_cmd_buffer *cmd,
+                              struct tu_cs *cs,
+@@ -5782,13 +5836,13 @@ tu7_generic_clear_attachment(struct tu_cmd_buffer *cmd,
+                              tu_image_view_fdl_view(iview, false)->ubwc_enabled, att->samples);
+ 
+    struct tu7_generic_clear_state clear_state =
+-      tu7_generic_clear_state_init(resolve_group, att, att->clear_mask);
++      tu7_generic_clear_state_init<CHIP>(resolve_group, att, att->clear_mask);
+ 
+    /* As above, single-plane clear setup is layer-invariant. */
+    if (!clear_state.separate_depth_stencil) {
+-      tu7_generic_layer_clear_setup(cmd, cs, clear_state.buffer_id,
+-                                    clear_state.format, clear_state.clear_mask,
+-                                    value, a);
++      tu7_generic_layer_clear_setup<CHIP>(cmd, cs, clear_state.buffer_id,
++                                          clear_state.format, clear_state.clear_mask,
++                                          value, a);
+    }
+ 
+    for_each_layer(i, att->used_views, cmd->state.framebuffer->layers) {
+@@ -5807,21 +5861,21 @@ tu7_generic_clear_attachment(struct tu_cmd_buffer *cmd,
+       }
+       if (clear_state.separate_depth_stencil) {
+          if (att->clear_mask & VK_IMAGE_ASPECT_DEPTH_BIT) {
+-            tu7_generic_layer_clear(cmd, cs, clear_state.buffer_id,
+-                                    PIPE_FORMAT_Z32_FLOAT,
+-                                    clear_state.clear_mask, false, layer,
+-                                    value, a, true);
++            tu7_generic_layer_clear<CHIP>(cmd, cs, clear_state.buffer_id,
++                                          PIPE_FORMAT_Z32_FLOAT,
++                                          clear_state.clear_mask, false, layer,
++                                          value, a, true);
+          }
+          if (att->clear_mask & VK_IMAGE_ASPECT_STENCIL_BIT) {
+-            tu7_generic_layer_clear(cmd, cs, clear_state.stencil_buffer_id,
+-                                    PIPE_FORMAT_S8_UINT,
+-                                    clear_state.clear_mask, true, layer,
+-                                    value, a, true);
++            tu7_generic_layer_clear<CHIP>(cmd, cs, clear_state.stencil_buffer_id,
++                                          PIPE_FORMAT_S8_UINT,
++                                          clear_state.clear_mask, true, layer,
++                                          value, a, true);
+          }
+       } else {
+-         tu7_generic_layer_clear(cmd, cs, clear_state.buffer_id,
+-                                 clear_state.format, clear_state.clear_mask,
+-                                 false, layer, value, a, false);
++         tu7_generic_layer_clear<CHIP>(cmd, cs, clear_state.buffer_id,
++                                       clear_state.format, clear_state.clear_mask,
++                                       false, layer, value, a, false);
+       }
+    }
+ 
+@@ -5830,6 +5884,7 @@ tu7_generic_clear_attachment(struct tu_cmd_buffer *cmd,
+ 
+    trace_end_generic_clear(&cmd->rp_trace, cs);
+ }
++TU_GENX(tu7_generic_clear_attachment);
+ 
+ /* Transform the render area from framebuffer space to subsampled space. Be
+  * conservative if the render area partially covers a fragment.
+@@ -5960,7 +6015,8 @@ tu_emit_blit(struct tu_cmd_buffer *cmd,
+              enum a6xx_blit_event_type blit_event_type,
+              bool scissor_per_layer,
+              bool align_scissor,
+-             bool separate_stencil)
++             bool separate_stencil,
++             bool apply_transfer_function)
+ {
+    assert(blit_event_type != BLIT_EVENT_CLEAR);
+    uint32_t clear_mask = 0;
+@@ -6003,7 +6059,7 @@ tu_emit_blit(struct tu_cmd_buffer *cmd,
+    }
+ 
+    uint32_t buffer_id = tu_resolve_group_include_buffer<CHIP>(resolve_group, format);
+-   event_blit_setup(cs, buffer_id, attachment, blit_event_type, clear_mask);
++   event_blit_setup<CHIP>(cs, buffer_id, attachment, blit_event_type, clear_mask, apply_transfer_function);
+ 
+    const struct fdl6_view *fdl_view = tu_image_view_fdl_view(iview, separate_stencil);
+ 
+@@ -6029,18 +6085,22 @@ tu_emit_blit(struct tu_cmd_buffer *cmd,
+                              TU_ACCESS_NONE);
+ }
+ 
++template <chip CHIP>
+ static bool
+-blit_can_resolve(VkFormat format)
++blit_can_resolve(VkFormat format, bool apply_transfer_function)
+ {
+    const struct util_format_description *desc = vk_format_description(format);
+ 
+-   /* blit event can only do resolve for simple cases:
+-    * averaging samples as unsigned integers or choosing only one sample
+-    * Note this is allowed for SRGB formats, but results differ from 2D draw resolve
++   /* The blit event averages samples as unsigned integers, so a signed
++    * normalized format can't be resolved that way.
+     */
+    if (vk_format_is_snorm(format))
+       return false;
+ 
++   /* Only A8XX+ can average in linear space, see event_blit_setup(). */
++   if (CHIP < A8XX && apply_transfer_function && vk_format_is_srgb(format))
++      return false;
++
+    /* can't do formats with larger channel sizes
+     * note: this includes all float formats
+     * note2: single channel integer formats seem OK
+@@ -6275,12 +6335,12 @@ tu_load_gmem_attachment(struct tu_cmd_buffer *cmd,
+          load_3d_blit<CHIP>(cmd, cs, iview, attachment, true);
+    } else {
+       if (load_common)
+-         tu_emit_blit<CHIP>(cmd, cs, resolve_group, iview, attachment, NULL,
+-                            BLIT_EVENT_LOAD, per_layer_render_area, true, false);
++         tu_emit_blit<CHIP>(cmd, cs, resolve_group, iview, attachment, NULL, BLIT_EVENT_LOAD, per_layer_render_area,
++                            true, false, false);
+ 
+       if (load_stencil)
+-         tu_emit_blit<CHIP>(cmd, cs, resolve_group, iview, attachment, NULL,
+-                            BLIT_EVENT_LOAD, per_layer_render_area, true, true);
++         tu_emit_blit<CHIP>(cmd, cs, resolve_group, iview, attachment, NULL, BLIT_EVENT_LOAD, per_layer_render_area,
++                            true, true, false);
+    }
+ 
+    if (cond_exec)
+@@ -6304,7 +6364,8 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+               uint32_t gmem_offset,
+               uint32_t cpp)
+ {
+-   const struct fdl6_view *dst_fdl_view = tu_image_view_fdl_view(dst_iview, separate_stencil);
++   struct fdl6_view linear_dst;
++   const struct fdl6_view *dst_fdl_view = tu_blit_fdl_view<CHIP>(dst_iview, separate_stencil, dst_format, &linear_dst);
+ 
+    r2d_setup_common<CHIP>(cmd, cs, src_format, dst_format,
+                           VK_IMAGE_ASPECT_COLOR_BIT, 0, false,
+@@ -6513,6 +6574,7 @@ tu_attachment_store_mismatched_mutability(struct tu_cmd_buffer *cmd, uint32_t a,
+  * are only available at that point.  This should match the logic for the
+  * !use_fast_path case in tu_store_gmem_attachment().
+  */
++template <chip CHIP>
+ void
+ tu_choose_gmem_layout(struct tu_cmd_buffer *cmd)
+ {
+@@ -6535,8 +6597,6 @@ tu_choose_gmem_layout(struct tu_cmd_buffer *cmd)
+           * blit events for the S8_UINT format.
+           */
+          cmd->state.gmem_layout = TU_GMEM_LAYOUT_AVOID_CCU;
+-      if (att->will_be_resolved && !blit_can_resolve(att->format))
+-         cmd->state.gmem_layout = TU_GMEM_LAYOUT_AVOID_CCU;
+    }
+ 
+    for (unsigned i = 0; i < cmd->state.pass->subpass_count; i++) {
+@@ -6552,6 +6612,9 @@ tu_choose_gmem_layout(struct tu_cmd_buffer *cmd)
+             j == subpass->color_count ?
+                subpass->depth_stencil_attachment.attachment :
+                subpass->color_attachments[j].attachment;
++         const struct tu_render_pass_attachment *resolve_att = &cmd->state.pass->attachments[a];
++         if (!blit_can_resolve<CHIP>(resolve_att->format, resolve_att->resolve_apply_transfer_function))
++            cmd->state.gmem_layout = TU_GMEM_LAYOUT_AVOID_CCU;
+          if (tu_attachment_store_mismatched_mutability(cmd, a, gmem_a))
+             cmd->state.gmem_layout = TU_GMEM_LAYOUT_AVOID_CCU;
+       }
+@@ -6562,6 +6625,7 @@ tu_choose_gmem_layout(struct tu_cmd_buffer *cmd)
+    cmd->state.tiling = tu_framebuffer_get_tiling_config(cmd->state.framebuffer, cmd->device, cmd->state.pass,
+                                                         cmd->state.gmem_layout, cmd->state.gmem_layout_divisor);
+ }
++TU_GENX(tu_choose_gmem_layout);
+ 
+ struct apply_store_coords_state {
+    unsigned view;
+@@ -6690,6 +6754,9 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+    if (resolve)
+       clear_value = NULL;
+ 
++   /* The transfer function is only ever skipped by a resolve. */
++   const bool apply_transfer_function = resolve && dst->resolve_apply_transfer_function;
++
+    if (!dst->store && !dst->store_stencil)
+       return;
+ 
+@@ -6715,9 +6782,8 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+    bool store_common = dst->store && !resolve_d32s8_s8;
+    bool store_separate_stencil = dst->store_stencil || resolve_d32s8_s8;
+ 
+-   bool use_fast_path = !unaligned && !mismatched_mutability &&
+-                        !resolve_d24s8_s8 &&
+-                        (a == gmem_a || blit_can_resolve(dst->format)) &&
++   bool use_fast_path = !unaligned && !mismatched_mutability && !resolve_d24s8_s8 &&
++                        (a == gmem_a || blit_can_resolve<CHIP>(dst->format, apply_transfer_function)) &&
+                         (!cmd->state.pass->has_fdm || CHIP >= A7XX);
+ 
+    bool fast_path_conditional = use_fast_path && cmd->state.pass->has_fdm;
+@@ -6749,11 +6815,11 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+       }
+ 
+       if (store_common)
+-         tu_emit_blit<CHIP>(cmd, cs, resolve_group, dst_iview, src, clear_value,
+-                            BLIT_EVENT_STORE, per_layer_render_area, true, false);
++         tu_emit_blit<CHIP>(cmd, cs, resolve_group, dst_iview, src, clear_value, BLIT_EVENT_STORE,
++                            per_layer_render_area, true, false, apply_transfer_function);
+       if (store_separate_stencil)
+-         tu_emit_blit<CHIP>(cmd, cs, resolve_group, dst_iview, src, clear_value,
+-                            BLIT_EVENT_STORE, per_layer_render_area, true, true);
++         tu_emit_blit<CHIP>(cmd, cs, resolve_group, dst_iview, src, clear_value, BLIT_EVENT_STORE,
++                            per_layer_render_area, true, true, apply_transfer_function);
+ 
+       if (fast_path_conditional) {
+          tu_cond_exec_end(cs);
+@@ -6782,6 +6848,11 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+    if (dst_format == PIPE_FORMAT_Z32_FLOAT_S8X24_UINT)
+       dst_format = PIPE_FORMAT_Z32_FLOAT;
+ 
++   if (resolve) {
++      src_format = tu_resolve_format(src_format, apply_transfer_function);
++      dst_format = tu_resolve_format(dst_format, apply_transfer_function);
++   }
++
+    if (dst->samples > 1) {
+       /* If we hit this path, we have to disable draw states after every tile
+        * instead of once at the end of the renderpass, so that they aren't
+diff --git a/src/freedreno/vulkan/tu_clear_blit.h b/src/freedreno/vulkan/tu_clear_blit.h
+index f3cab77..0ec6933 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.h
++++ b/src/freedreno/vulkan/tu_clear_blit.h
+@@ -50,7 +50,8 @@ tu_resolve_sysmem(struct tu_cmd_buffer *cmd,
+                   uint32_t layer_mask,
+                   uint32_t layers,
+                   bool per_layer_rect,
+-                  const VkRect2D *rect);
++                  const VkRect2D *rect,
++                  bool apply_transfer_function);
+ 
+ struct tu_resolve_group {
+    uint32_t color_buffer_id;
+@@ -77,6 +78,7 @@ tu_clear_gmem_attachment(struct tu_cmd_buffer *cmd,
+                          bool per_layer_render_area,
+                          uint32_t a);
+ 
++template <chip CHIP>
+ void
+ tu7_generic_clear_attachment(struct tu_cmd_buffer *cmd,
+                              struct tu_cs *cs,
+@@ -108,6 +110,7 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+                          bool per_layer_render_area,
+                          bool cond_exec_allowed);
+ 
++template <chip CHIP>
+ void
+ tu_choose_gmem_layout(struct tu_cmd_buffer *cmd);
+ 
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index fa0597e..4a226a3 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -2052,10 +2052,11 @@ tu6_emit_sysmem_resolve(struct tu_cmd_buffer *cmd,
+    const struct tu_framebuffer *fb = cmd->state.framebuffer;
+    const struct tu_image_view *dst = cmd->state.attachments[a];
+    const struct tu_image_view *src = cmd->state.attachments[gmem_a];
++   const bool apply_transfer_function = cmd->state.pass->attachments[a].resolve_apply_transfer_function;
+ 
+    tu_resolve_sysmem<CHIP>(cmd, cs, src, dst, layer_mask, fb->layers,
+                            cmd->state.per_layer_render_area,
+-                           cmd->state.render_areas);
++                           cmd->state.render_areas, apply_transfer_function);
+ }
+ 
+ template <chip CHIP>
+@@ -2132,9 +2133,10 @@ tu6_emit_sysmem_unresolve(struct tu_cmd_buffer *cmd,
+    const struct tu_image_view *src = cmd->state.attachments[a];
+    const struct tu_image_view *dst = cmd->state.attachments[gmem_a];
+ 
++   /* An unresolve is a plain store, so it keeps the image's own format. */
+    tu_resolve_sysmem<CHIP>(cmd, cs, src, dst, layer_mask, fb->layers,
+                            cmd->state.per_layer_render_area,
+-                           cmd->state.render_areas);
++                           cmd->state.render_areas, true);
+ }
+ 
+ template <chip CHIP>
+@@ -7967,6 +7969,7 @@ tu_emit_subpass_begin_sysmem(struct tu_cmd_buffer *cmd)
+       tu_cond_exec_end(cs); /* sysmem */
+ }
+ 
++template <chip CHIP>
+ static void
+ tu7_emit_subpass_clear(struct tu_cmd_buffer *cmd, struct tu_resolve_group *resolve_group)
+ {
+@@ -7996,8 +7999,8 @@ tu7_emit_subpass_clear(struct tu_cmd_buffer *cmd, struct tu_resolve_group *resol
+             tu6_emit_blit_scissor(cmd, cs, 0, false);
+             emitted_scissor = true;
+          }
+-         tu7_generic_clear_attachment(cmd, cs, resolve_group,
+-                                      cmd->state.per_layer_render_area, i);
++         tu7_generic_clear_attachment<CHIP>(cmd, cs, resolve_group,
++                                            cmd->state.per_layer_render_area, i);
+       }
+    }
+ 
+@@ -8150,7 +8153,7 @@ tu_emit_subpass_begin(struct tu_cmd_buffer *cmd)
+    tu_emit_subpass_begin_gmem<CHIP>(cmd, &resolve_group);
+    tu_emit_subpass_begin_sysmem<CHIP>(cmd);
+    if (cmd->state.pass->generic_clear) {
+-      tu7_emit_subpass_clear(cmd, &resolve_group);
++      tu7_emit_subpass_clear<CHIP>(cmd, &resolve_group);
+    }
+ 
+    tu_emit_resolve_group<CHIP>(cmd, &cmd->draw_cs, &resolve_group);
+@@ -8290,7 +8293,7 @@ tu_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
+       }
+    }
+ 
+-   tu_choose_gmem_layout(cmd);
++   tu_choose_gmem_layout<CHIP>(cmd);
+ 
+    /* Note: because this is external, any flushes will happen before draw_cs
+     * gets called. However deferred flushes could have to happen later as part
+@@ -8507,7 +8510,7 @@ tu_CmdBeginRendering(VkCommandBuffer commandBuffer,
+       return;
+    }
+ 
+-   tu_choose_gmem_layout(cmd);
++   tu_choose_gmem_layout<CHIP>(cmd);
+ 
+    cmd->state.renderpass_cache.pending_flush_bits =
+       cmd->state.cache.pending_flush_bits;
+@@ -8677,6 +8680,8 @@ tu_CmdSetRenderingInputAttachmentIndicesKHR(
+       cmd->dynamic_subpasses[1].input_count = input_count;
+    }
+ 
++   cmd->state.dirty |= TU_CMD_DIRTY_DYNAMIC_FEEDBACK;
++
+    tu_set_input_attachments<CHIP>(cmd, cmd->state.subpass);
+ }
+ TU_GENX(tu_CmdSetRenderingInputAttachmentIndicesKHR);
+@@ -8832,6 +8837,8 @@ tu_CmdBeginCustomResolveEXT(VkCommandBuffer commandBuffer,
+                              &cmd->state.vk_mv,
+                              cmd->state.pass, new_subpass);
+    tu_emit_subpass_begin<CHIP>(cmd);
++
++   cmd->state.dirty |= TU_CMD_DIRTY_DYNAMIC_FEEDBACK;
+ }
+ TU_GENX(tu_CmdBeginCustomResolveEXT);
+ 
+@@ -9313,7 +9320,7 @@ tu_fs_reads_dynamic_ds_input_attachment(struct tu_cmd_buffer *cmd,
+    if (depth_att == MESA_VK_ATTACHMENT_UNUSED)
+       return false;
+    unsigned depth_idx = (depth_att == MESA_VK_ATTACHMENT_NO_INDEX) ? 0 : depth_att + TU_DYN_INPUT_ATT_OFFSET;
+-   return fs->fs.dynamic_input_attachments_used & (1u << depth_idx);
++   return tu_dynamic_input_attachment_feedback_aspects(cmd, fs, depth_idx) & VK_IMAGE_ASPECT_DEPTH_BIT;
+ }
+ 
+ template <chip CHIP>
+@@ -9910,7 +9917,7 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+       cmd->state.draw_initiator_valid = false;
+    }
+ 
+-   if (cmd->state.dirty & TU_CMD_DIRTY_FS)
++   if (cmd->state.dirty & (TU_CMD_DIRTY_FS | TU_CMD_DIRTY_DYNAMIC_FEEDBACK))
+       tu_flush_dynamic_input_attachments<CHIP>(cmd);
+ 
+    /* ARMSX2 feedback-loop coherency on a7xx (scoped via driconf
+@@ -10018,7 +10025,7 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+    }
+ 
+    bool dirty_lrz =
+-      (dirty & (TU_CMD_DIRTY_LRZ | TU_CMD_DIRTY_DISABLE_FS)) ||
++      (dirty & (TU_CMD_DIRTY_LRZ | TU_CMD_DIRTY_DISABLE_FS | TU_CMD_DIRTY_DYNAMIC_FEEDBACK)) ||
+       (left_static & ((1u << TU_DYNAMIC_STATE_DS) |
+                       (1u << TU_DYNAMIC_STATE_RB_DEPTH_CNTL) |
+                       (1u << TU_DYNAMIC_STATE_BLEND))) ||
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index 0747fcd..d062469 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -86,7 +86,9 @@ enum tu_cmd_dirty_bits
+    TU_CMD_DIRTY_RAST = BIT(19),
+ 
+    /* all draw states were disabled and need to be re-enabled: */
+-   TU_CMD_DIRTY_DRAW_STATE = BIT(20)
++   TU_CMD_DIRTY_DRAW_STATE = BIT(20),
++
++   TU_CMD_DIRTY_DYNAMIC_FEEDBACK = BIT(21)
+ };
+ 
+ /* There are only three cache domains we have to care about: the CCU, or
+@@ -1031,6 +1033,25 @@ tu_cs_emit_draw_state(struct tu_cs *cs, uint32_t id, struct tu_draw_state state)
+ 
+ bool tu_enable_fdm_offset(struct tu_cmd_buffer *cmd);
+ 
++static inline VkImageAspectFlags
++tu_dynamic_input_attachment_feedback_aspects(struct tu_cmd_buffer *cmd, const struct tu_shader *fs, unsigned input_idx)
++{
++   if (!(fs->fs.dynamic_input_attachments_used & (1u << input_idx)))
++      return VK_IMAGE_ASPECT_NONE;
++
++   const struct tu_subpass *subpass = cmd->state.subpass;
++
++   /* TODO: Track input attachment usage across the secondaries and only take the feedback path if needed. */
++   if (!subpass->input_attachments)
++      return VK_IMAGE_ASPECT_FLAG_BITS_MAX_ENUM;
++
++   uint32_t a = subpass->input_attachments[input_idx].attachment;
++   if (a == VK_ATTACHMENT_UNUSED)
++      return VK_IMAGE_ASPECT_NONE;
++
++   return cmd->state.pass->attachments[a].assume_input_attachment_feedback;
++}
++
+ typedef void (*tu_fdm_bin_apply_t)(struct tu_cmd_buffer *cmd,
+                                    struct tu_cs *cs,
+                                    void *data,
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 3820117..5c8b0a7 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -296,6 +296,7 @@ get_device_extensions(const struct tu_physical_device *device,
+       .KHR_maintenance7 = true,
+       .KHR_maintenance8 = true,
+       .KHR_maintenance9 = true,
++      .KHR_maintenance10 = true,
+       .KHR_map_memory2 = true,
+       .KHR_multiview = true,
+       .KHR_performance_query = (TU_DEBUG(PERFC) || TU_DEBUG(PERFCRAW)) && device->is_perf_cntr_selectable,
+@@ -679,6 +680,9 @@ tu_get_features(struct tu_physical_device *pdevice,
+    /* VK_KHR_maintenance9 */
+    features->maintenance9 = true;
+ 
++   /* VK_KHR_maintenance10 */
++   features->maintenance10 = true;
++
+    /* VK_KHR_performance_query */
+    features->performanceCounterQueryPools = true;
+    features->performanceCounterMultipleQueryPools = false;
+@@ -1608,6 +1612,11 @@ tu_get_properties(struct tu_physical_device *pdevice,
+    props->defaultVertexAttributeValue =
+       VK_DEFAULT_VERTEX_ATTRIBUTE_VALUE_ZERO_ZERO_ZERO_ZERO_KHR;
+ 
++   /* VK_KHR_maintenance10 */
++   props->rgba4OpaqueBlackSwizzled = true;
++   props->resolveSrgbFormatAppliesTransferFunction = pdevice->info->chip >= A8XX;
++   props->resolveSrgbFormatSupportsTransferFunctionControl = true;
++
+    /* VK_EXT_host_image_copy */
+ 
+    /* We don't use the layouts ATM so just report all layouts from
+diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
+index f53e7f9..eedb9ee 100644
+--- a/src/freedreno/vulkan/tu_formats.cc
++++ b/src/freedreno/vulkan/tu_formats.cc
+@@ -446,6 +446,19 @@ tu_physical_device_get_format_properties(
+    if (tu6_pipe2depth(vk_format) != DEPTH6_NONE)
+       optimal |= VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT;
+ 
++   if ((optimal & VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT) && vk_format_has_depth(vk_format)) {
++      VkFormatFeatureFlags2 bits = VK_FORMAT_FEATURE_2_DEPTH_COPY_ON_COMPUTE_QUEUE_BIT_KHR |
++                                   VK_FORMAT_FEATURE_2_DEPTH_COPY_ON_TRANSFER_QUEUE_BIT_KHR;
++      linear |= bits;
++      optimal |= bits;
++   }
++   if ((optimal & VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT) && vk_format_has_stencil(vk_format)) {
++      VkFormatFeatureFlags2 bits = VK_FORMAT_FEATURE_2_STENCIL_COPY_ON_COMPUTE_QUEUE_BIT_KHR |
++                                   VK_FORMAT_FEATURE_2_STENCIL_COPY_ON_TRANSFER_QUEUE_BIT_KHR;
++      linear |= bits;
++      optimal |= bits;
++   }
++
+    if (!tiling_possible(vk_format) &&
+        /* We don't actually support tiling for this format, but we need to
+         * fake it as it's required by VK_KHR_sampler_ycbcr_conversion.
+diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
+index 10fbd87..efe16c5 100644
+--- a/src/freedreno/vulkan/tu_lrz.cc
++++ b/src/freedreno/vulkan/tu_lrz.cc
+@@ -1217,7 +1217,7 @@ tu_has_potential_stencil_feedback_loop(struct tu_cmd_buffer *cmd, const struct t
+       return false;
+ 
+    unsigned stencil_idx = stencil_att == MESA_VK_ATTACHMENT_NO_INDEX ? 0 : stencil_att + TU_DYN_INPUT_ATT_OFFSET;
+-   return fs->fs.dynamic_input_attachments_used & (1u << stencil_idx);
++   return tu_dynamic_input_attachment_feedback_aspects(cmd, fs, stencil_idx) & VK_IMAGE_ASPECT_STENCIL_BIT;
+ }
+ 
+ static void
+diff --git a/src/freedreno/vulkan/tu_pass.cc b/src/freedreno/vulkan/tu_pass.cc
+index 166f4ac..a3e4a46 100644
+--- a/src/freedreno/vulkan/tu_pass.cc
++++ b/src/freedreno/vulkan/tu_pass.cc
+@@ -1134,6 +1134,13 @@ tu_init_renderpass_attachment(struct tu_device *device,
+ {
+    att->format = pAttachment->format;
+    att->samples = samples;
++   att->user_att = VK_ATTACHMENT_UNUSED;
++   att->resolve_apply_transfer_function = device->physical_device->info->chip >= A8XX;
++   if (pAttachment->flags & VK_ATTACHMENT_DESCRIPTION_RESOLVE_SKIP_TRANSFER_FUNCTION_BIT_KHR)
++      att->resolve_apply_transfer_function = false;
++   else if (pAttachment->flags & VK_ATTACHMENT_DESCRIPTION_RESOLVE_ENABLE_TRANSFER_FUNCTION_BIT_KHR)
++      att->resolve_apply_transfer_function = true;
++
+    /* for d32s8, cpp is for the depth image, and
+     * att->samples will be used as the cpp for the stencil image
+     */
+@@ -1146,6 +1153,8 @@ tu_init_renderpass_attachment(struct tu_device *device,
+ 
+    att->first_subpass_idx = VK_SUBPASS_EXTERNAL;
+    att->last_subpass_idx = 0;
++
++   att->assume_input_attachment_feedback = vk_format_aspects(att->format);
+ }
+ 
+ static void
+@@ -1509,13 +1518,16 @@ tu_DestroyRenderPass(VkDevice _device,
+ }
+ 
+ static void
+-tu_setup_dynamic_attachment(struct tu_render_pass_attachment *att,
++tu_setup_dynamic_attachment(struct tu_device *device,
++                            struct tu_render_pass_attachment *att,
+                             struct tu_image_view *view,
+                             VkSampleCountFlagBits samples)
+ {
+    *att = {};
+    att->format = view->vk.format;
+    att->samples = samples;
++   att->user_att = VK_ATTACHMENT_UNUSED;
++   att->resolve_apply_transfer_function = device->physical_device->info->chip >= A8XX;
+ 
+    /* for d32s8, cpp is for the depth image, and
+     * att->samples will be used as the cpp for the stencil image
+@@ -1524,6 +1536,19 @@ tu_setup_dynamic_attachment(struct tu_render_pass_attachment *att,
+       att->cpp = 4 * att->samples;
+    else
+       att->cpp = vk_format_get_blocksize(att->format) * att->samples;
++
++   att->assume_input_attachment_feedback = vk_format_aspects(att->format);
++}
++
++/* This assumes VK_RENDERING_LOCAL_READ_CONCURRENT_ACCESS_CONTROL_BIT_KHR is set */
++static inline bool
++tu_input_attachment_has_feedback(const VkRenderingAttachmentInfo *att_info)
++{
++   if (att_info == VK_NULL_HANDLE)
++      return false;
++
++   const VkRenderingAttachmentFlagsKHR flags = vk_get_rendering_attachment_flags(att_info);
++   return flags & VK_RENDERING_ATTACHMENT_INPUT_ATTACHMENT_FEEDBACK_BIT_KHR;
+ }
+ 
+ void
+@@ -1600,6 +1625,8 @@ tu_setup_dynamic_render_pass(struct tu_cmd_buffer *cmd_buffer,
+       subpass->input_attachments[i].patch_input_gmem = true;
+    }
+ 
++   const bool local_read_concurrent_access = info->flags & VK_RENDERING_LOCAL_READ_CONCURRENT_ACCESS_CONTROL_BIT_KHR;
++
+    uint32_t a = 0;
+    for (uint32_t i = 0; i < info->colorAttachmentCount; i++) {
+       struct tu_render_pass_attachment *att = &pass->attachments[a];
+@@ -1619,8 +1646,15 @@ tu_setup_dynamic_render_pass(struct tu_cmd_buffer *cmd_buffer,
+       }
+ 
+       VK_FROM_HANDLE(tu_image_view, view, att_info->imageView);
+-      tu_setup_dynamic_attachment(att, view,
++      tu_setup_dynamic_attachment(device, att, view,
+                                   static_cast<VkSampleCountFlagBits>(view->image->layout->nr_samples));
++
++      if (local_read_concurrent_access) {
++         att->assume_input_attachment_feedback = VK_IMAGE_ASPECT_NONE;
++         if (tu_input_attachment_has_feedback(att_info))
++            att->assume_input_attachment_feedback = VK_IMAGE_ASPECT_COLOR_BIT;
++      }
++
+       uint32_t att_idx = a++;
+       bool att_is_msrtss = false;
+       if (msrtss && msrtss->multisampledRenderToSingleSampledEnable &&
+@@ -1638,6 +1672,11 @@ tu_setup_dynamic_render_pass(struct tu_cmd_buffer *cmd_buffer,
+             att->resolve_views = 0;
+          }
+          att->will_be_resolved = false;
++         const VkRenderingAttachmentFlagsKHR resolve_flags = vk_get_rendering_attachment_flags(att_info);
++         if (resolve_flags & VK_RENDERING_ATTACHMENT_RESOLVE_SKIP_TRANSFER_FUNCTION_BIT_KHR)
++            att->resolve_apply_transfer_function = false;
++         else if (resolve_flags & VK_RENDERING_ATTACHMENT_RESOLVE_ENABLE_TRANSFER_FUNCTION_BIT_KHR)
++            att->resolve_apply_transfer_function = true;
+          attachment_set_ops(device, att, VK_ATTACHMENT_LOAD_OP_NONE,
+                             VK_ATTACHMENT_LOAD_OP_NONE,
+                             att_info->storeOp,
+@@ -1666,7 +1705,7 @@ tu_setup_dynamic_render_pass(struct tu_cmd_buffer *cmd_buffer,
+              att_info->resolveImageView) {
+             struct tu_render_pass_attachment *resolve_att = &pass->attachments[a];
+             VK_FROM_HANDLE(tu_image_view, resolve_view, att_info->resolveImageView);
+-            tu_setup_dynamic_attachment(resolve_att, resolve_view,
++            tu_setup_dynamic_attachment(device, resolve_att, resolve_view,
+                                         VK_SAMPLE_COUNT_1_BIT);
+             resolve_att->gmem = false;
+             attachment_set_ops(
+@@ -1682,6 +1721,11 @@ tu_setup_dynamic_render_pass(struct tu_cmd_buffer *cmd_buffer,
+             } else {
+                subpass->resolve_attachments[i].attachment = a++;
+                att->will_be_resolved = true;
++               const VkRenderingAttachmentFlagsKHR resolve_flags = vk_get_rendering_attachment_flags(att_info);
++               if (resolve_flags & VK_RENDERING_ATTACHMENT_RESOLVE_SKIP_TRANSFER_FUNCTION_BIT_KHR)
++                  resolve_att->resolve_apply_transfer_function = false;
++               else if (resolve_flags & VK_RENDERING_ATTACHMENT_RESOLVE_ENABLE_TRANSFER_FUNCTION_BIT_KHR)
++                  resolve_att->resolve_apply_transfer_function = true;
+                resolve_att->resolve_views = info->viewMask;
+                resolve_att->used_views = 0;
+                if (pass->subpass_count > 1) {
+@@ -1714,8 +1758,20 @@ tu_setup_dynamic_render_pass(struct tu_cmd_buffer *cmd_buffer,
+          VK_FROM_HANDLE(tu_image_view, view, common_info->imageView);
+ 
+          struct tu_render_pass_attachment *att = &pass->attachments[a];
+-         tu_setup_dynamic_attachment(att, view,
++         tu_setup_dynamic_attachment(device, att, view,
+                                     static_cast<VkSampleCountFlagBits>(view->image->layout->nr_samples));
++
++         if (local_read_concurrent_access) {
++            VkImageAspectFlags flags = VK_IMAGE_ASPECT_NONE;
++
++            if (tu_input_attachment_has_feedback(info->pDepthAttachment))
++               flags |= VK_IMAGE_ASPECT_DEPTH_BIT;
++            if (tu_input_attachment_has_feedback(info->pStencilAttachment))
++               flags |= VK_IMAGE_ASPECT_STENCIL_BIT;
++
++            att->assume_input_attachment_feedback = flags;
++         }
++
+          uint32_t att_idx = a++;
+          subpass->input_attachments[0].attachment = att_idx;
+          subpass->depth_stencil_attachment.attachment = att_idx;
+@@ -1786,7 +1842,7 @@ tu_setup_dynamic_render_pass(struct tu_cmd_buffer *cmd_buffer,
+                struct tu_render_pass_attachment *resolve_att = &pass->attachments[a];
+                VK_FROM_HANDLE(tu_image_view, resolve_view,
+                               common_info->resolveImageView);
+-               tu_setup_dynamic_attachment(resolve_att, resolve_view,
++               tu_setup_dynamic_attachment(device, resolve_att, resolve_view,
+                                            VK_SAMPLE_COUNT_1_BIT);
+                resolve_att->gmem = false;
+                attachment_set_ops(device, resolve_att,
+@@ -1851,7 +1907,7 @@ tu_setup_dynamic_render_pass(struct tu_cmd_buffer *cmd_buffer,
+       VK_FROM_HANDLE(tu_image_view, view, fdm_info->imageView);
+ 
+       struct tu_render_pass_attachment *att = &pass->attachments[a];
+-      tu_setup_dynamic_attachment(att, view, VK_SAMPLE_COUNT_1_BIT);
++      tu_setup_dynamic_attachment(device, att, view, VK_SAMPLE_COUNT_1_BIT);
+       pass->fragment_density_map.attachment = a++;
+       attachment_set_ops(device, att,
+                          VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+@@ -1873,7 +1929,7 @@ tu_setup_dynamic_render_pass(struct tu_cmd_buffer *cmd_buffer,
+       VK_FROM_HANDLE(tu_image_view, view, fsr_info->imageView);
+ 
+       struct tu_render_pass_attachment *att = &pass->attachments[a];
+-      tu_setup_dynamic_attachment(att, view, VK_SAMPLE_COUNT_1_BIT);
++      tu_setup_dynamic_attachment(device, att, view, VK_SAMPLE_COUNT_1_BIT);
+       subpass->fsr_attachment = a++;
+       attachment_set_ops(device, att,
+                          VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+@@ -1918,13 +1974,14 @@ tu_setup_dynamic_render_pass(struct tu_cmd_buffer *cmd_buffer,
+          if (msrtss->rasterizationSamples !=
+              static_cast<VkSampleCountFlagBits>(view->image->layout->nr_samples)) {
+             struct tu_render_pass_attachment *att = &pass->attachments[a];
+-            tu_setup_dynamic_attachment(att, view, msrtss->rasterizationSamples);
++            tu_setup_dynamic_attachment(device, att, view, msrtss->rasterizationSamples);
+             uint32_t att_idx = a++;
+ 
+             att->gmem = true;
+             att->used_views = info->viewMask;
+             att->resolve_views = 0;
+             att->user_att = subpass->color_attachments[i].attachment;
++            att->assume_input_attachment_feedback = pass->attachments[att->user_att].assume_input_attachment_feedback;
+             VkAttachmentLoadOp load_op =
+                att_info->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? VK_ATTACHMENT_LOAD_OP_CLEAR :
+                VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+@@ -1951,7 +2008,7 @@ tu_setup_dynamic_render_pass(struct tu_cmd_buffer *cmd_buffer,
+             if (msrtss->rasterizationSamples !=
+                 static_cast<VkSampleCountFlagBits>(view->image->layout->nr_samples)) {
+                struct tu_render_pass_attachment *att = &pass->attachments[a];
+-               tu_setup_dynamic_attachment(att, view, msrtss->rasterizationSamples);
++               tu_setup_dynamic_attachment(device, att, view, msrtss->rasterizationSamples);
+                uint32_t att_idx = a++;
+ 
+                VkAttachmentLoadOp load_op =
+@@ -1969,6 +2026,8 @@ tu_setup_dynamic_render_pass(struct tu_cmd_buffer *cmd_buffer,
+                att->used_views = info->viewMask;
+                att->resolve_views = 0;
+                att->user_att = subpass->depth_stencil_attachment.attachment;
++               att->assume_input_attachment_feedback =
++                  pass->attachments[att->user_att].assume_input_attachment_feedback;
+                subpass->depth_stencil_attachment.attachment = att_idx;
+                subpass->input_attachments[0].attachment = att_idx;
+                att->will_be_resolved =
+@@ -2098,6 +2157,9 @@ tu_setup_dynamic_inheritance(struct tu_cmd_buffer *cmd_buffer,
+ 
+       att->format = format;
+       att->samples = subpass->samples;
++      att->user_att = VK_ATTACHMENT_UNUSED;
++      att->resolve_apply_transfer_function = cmd_buffer->device->physical_device->info->chip >= A8XX;
++      att->assume_input_attachment_feedback = vk_format_aspects(att->format);
+       subpass->color_attachments[i].attachment = a++;
+ 
+       /* conservatively assume that the attachment may be conditionally
+@@ -2118,6 +2180,9 @@ tu_setup_dynamic_inheritance(struct tu_cmd_buffer *cmd_buffer,
+       att->format = depth_format != VK_FORMAT_UNDEFINED ?
+          depth_format : stencil_format;
+       att->samples = subpass->samples;
++      att->user_att = VK_ATTACHMENT_UNUSED;
++      att->resolve_apply_transfer_function = cmd_buffer->device->physical_device->info->chip >= A8XX;
++      att->assume_input_attachment_feedback = vk_format_aspects(att->format);
+       subpass->depth_stencil_attachment.attachment = a++;
+       subpass->depth_used = depth_format != VK_FORMAT_UNDEFINED;
+       subpass->stencil_used = stencil_format != VK_FORMAT_UNDEFINED;
+diff --git a/src/freedreno/vulkan/tu_pass.h b/src/freedreno/vulkan/tu_pass.h
+index 4cbb9ec..cbe2851 100644
+--- a/src/freedreno/vulkan/tu_pass.h
++++ b/src/freedreno/vulkan/tu_pass.h
+@@ -128,6 +128,7 @@ struct tu_render_pass_attachment
+    bool gmem;
+    int32_t gmem_offset[TU_GMEM_LAYOUT_COUNT];
+    bool will_be_resolved;
++   bool resolve_apply_transfer_function;
+    /* for D32S8 separate stencil: */
+    bool load_stencil;
+    bool store_stencil;
+@@ -140,6 +141,9 @@ struct tu_render_pass_attachment
+    /* The subpass id in which the attachment will be used first/last. */
+    uint32_t first_subpass_idx;
+    uint32_t last_subpass_idx;
++
++   /* Aspects where input attachment reads may concurrently access writes. */
++   VkImageAspectFlags assume_input_attachment_feedback;
+ };
+ 
+ struct tu_render_pass
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index 344e58d..a1b50da 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -4263,12 +4263,41 @@ static const enum mesa_vk_dynamic_graphics_state tu_prim_mode_sysmem_state[] = {
+    MESA_VK_DYNAMIC_ATTACHMENT_FEEDBACK_LOOP_ENABLE,
+ };
+ 
++static bool
++tu_pipeline_has_static_feedback(const struct tu_pipeline *pipeline, VkPipelineCreateFlags2KHR pipeline_flags)
++{
++   if (TU_DEBUG(RAST_ORDER))
++      return true;
++
++   /* VK_EXT_rasterization_order_attachment_access. */
++   if (pipeline->output.raster_order_attachment_access)
++      return true;
++   if (pipeline->ds.raster_order_attachment_access)
++      return true;
++
++   /* VK_EXT_attachment_feedback_loop_layout. */
++   if (vk_pipeline_flags_feedback_loops(pipeline_flags) != 0)
++      return true;
++
++   return false;
++}
++
++static bool
++tu_fs_reads_dynamic_feedback_input(struct tu_cmd_buffer *cmd, const struct tu_shader *fs)
++{
++   u_foreach_bit (idx, fs->fs.dynamic_input_attachments_used) {
++      if (tu_dynamic_input_attachment_feedback_aspects(cmd, fs, idx))
++         return true;
++   }
++   return false;
++}
++
+ template <chip CHIP>
+ static unsigned
+ tu6_prim_mode_sysmem_size(struct tu_device *dev,
+-                          struct tu_shader *fs,
+                           bool raster_order_attachment_access,
+                           VkImageAspectFlags feedback_loops,
++                          bool dynamic_input_feedback,
+                           bool *sysmem_single_prim_mode)
+ {
+    return 2;
+@@ -4277,9 +4306,9 @@ tu6_prim_mode_sysmem_size(struct tu_device *dev,
+ template <chip CHIP>
+ static void
+ tu6_emit_prim_mode_sysmem(struct tu_cs *cs,
+-                          struct tu_shader *fs,
+                           bool raster_order_attachment_access,
+                           VkImageAspectFlags feedback_loops,
++                          bool dynamic_input_feedback,
+                           bool *sysmem_single_prim_mode)
+ {
+    /* VK_EXT_rasterization_order_attachment_access:
+@@ -4300,7 +4329,7 @@ tu6_emit_prim_mode_sysmem(struct tu_cs *cs,
+     */
+    enum a6xx_single_prim_mode sysmem_prim_mode =
+       (raster_order_attachment_access || feedback_loops ||
+-       fs->fs.dynamic_input_attachments_used) ?
++       dynamic_input_feedback) ?
+       FLUSH_PER_OVERLAP_AND_OVERWRITE : NO_FLUSH;
+ 
+    if (sysmem_prim_mode == FLUSH_PER_OVERLAP_AND_OVERWRITE)
+@@ -4591,13 +4620,19 @@ tu_pipeline_builder_emit_state(struct tu_pipeline_builder *builder,
+           VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT);
+    }
+    if (!builder->device->physical_device->info->props.has_coherent_ubwc_flag_caches) {
++      const bool fs_uses_dynamic_inputs = pipeline->shaders[MESA_SHADER_FRAGMENT] &&
++                                          pipeline->shaders[MESA_SHADER_FRAGMENT]->fs.dynamic_input_attachments_used;
++      const bool static_feedback = tu_pipeline_has_static_feedback(pipeline, builder->graphics_state.pipeline_flags);
++
++      pipeline->prim_order.sysmem_single_prim_mode = static_feedback;
++
+       DRAW_STATE_COND(prim_mode_sysmem,
+                       TU_DYNAMIC_STATE_PRIM_MODE_SYSMEM,
+-                      has_raster_order_state,
+-                      pipeline->shaders[MESA_SHADER_FRAGMENT],
++                      has_raster_order_state && !fs_uses_dynamic_inputs,
+                       pipeline->output.raster_order_attachment_access ||
+                       pipeline->ds.raster_order_attachment_access,
+                       vk_pipeline_flags_feedback_loops(builder->graphics_state.pipeline_flags),
++                      false,
+                       &pipeline->prim_order.sysmem_single_prim_mode);
+    }
+ 
+@@ -4864,11 +4899,12 @@ tu_emit_draw_state(struct tu_cmd_buffer *cmd)
+                       TU_DYNAMIC_STATE_PRIM_MODE_SYSMEM,
+                       cmd->state.dirty & (TU_CMD_DIRTY_RAST_ORDER |
+                                           TU_CMD_DIRTY_FEEDBACK_LOOPS |
+-                                          TU_CMD_DIRTY_FS),
+-                      cmd->state.shaders[MESA_SHADER_FRAGMENT],
++                                          TU_CMD_DIRTY_FS |
++                                          TU_CMD_DIRTY_DYNAMIC_FEEDBACK),
+                       cmd->state.raster_order_attachment_access,
+                       cmd->vk.dynamic_graphics_state.feedback_loops |
+                       cmd->state.pipeline_feedback_loops,
++                      tu_fs_reads_dynamic_feedback_input(cmd, cmd->state.shaders[MESA_SHADER_FRAGMENT]),
+                       &cmd->state.rp.sysmem_single_prim_mode);
+    }
+ #undef DRAW_STATE

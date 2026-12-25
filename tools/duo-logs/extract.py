@@ -104,7 +104,7 @@ def clean(line):
     driver = DRIVER.fullmatch(line.rstrip("\r\n"))
     if driver:
         return "[Peanuts] selected=" + driver[1]
-    if line.startswith(("[TurnipDuo] v=15.2 ", "[TurnipDuo] v=15.2.1 ", "[TurnipDuo] v=15.3 ")):
+    if line.startswith(("[TurnipDuo] v=15.2 ", "[TurnipDuo] v=15.2.1 ", "[TurnipDuo] v=15.3 ", "[TurnipDuo] v=15.4 ")):
         result = ["[TurnipDuo]", line.split(None, 2)[1]]
         event = False
         for word in line.split()[2:]:

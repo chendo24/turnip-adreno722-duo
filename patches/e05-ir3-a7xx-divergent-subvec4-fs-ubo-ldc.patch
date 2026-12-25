@@ -1,0 +1,111 @@
+From: Turnip Duo v15.4
+Subject: [PATCH] ir3: widen divergent indirect sub-vec4 FS UBO ldc to ldc.offset0.4 on a7xx
+
+On Adreno 7xx (a7xx_gen1, including Adreno 722 and 710), divergent indirect
+sub-vec4 fragment-shader UBO loads (ldc.offset<d>.<n>) can corrupt 8-row
+bands (Peanuts Native #2671 / Alliance-Sky P1-Fix).
+
+Widen 32-bit divergent indirect sub-vec4 fragment UBO loads to ldc.offset0.4
+and split out components [comp .. comp + ncomp - 1], strictly gated on:
+  gen == 7 && FS && !use_shared && !nir_src_is_const(offset) &&
+  bit_size == 32 && (ncomp < 4 || comp != 0) && comp + ncomp <= 4.
+
+Uniform (ldc.u), constant-offset, non-FS, non-32-bit, and full-vec4 loads are
+untouched. Opt-out via TU_UBO_SUBVEC4_LDC=0, IR3_NO_UBO_SUBVEC4_LDC=1, or
+IR3_SHADER_DEBUG=noubosubvec4ldc sets IR3_DBG_NOUBOSUBVEC4LDC in
+ir3_shader_debug, which is automatically hashed by ir3_shader_debug_hash_key()
+into Turnip pipeline/disk shader cache keys and ir3 disk cache driver_flags.
+---
+diff --git a/src/freedreno/ir3/ir3_compiler.c b/src/freedreno/ir3/ir3_compiler.c
+index 420a207..9367203 100644
+--- a/src/freedreno/ir3/ir3_compiler.c
++++ b/src/freedreno/ir3/ir3_compiler.c
+@@ -38,6 +38,7 @@ static const struct debug_named_value shader_debug_options[] = {
+    {"expandrpt",  IR3_DBG_EXPANDRPT,  "Expand rptN instructions"},
+    {"noaliastex", IR3_DBG_NOALIASTEX, "Don't use alias.tex"},
+    {"noaliasrt",  IR3_DBG_NOALIASRT,  "Don't use alias.rt"},
++   {"noubosubvec4ldc", IR3_DBG_NOUBOSUBVEC4LDC, "Disable widening divergent indirect sub-vec4 FS UBO ldc to vec4 on a7xx"},
+    {"asmroundtrip", IR3_DBG_ASM_ROUNDTRIP, "Disassemble, reassemble and compare every shader"},
+    {"thread64",   IR3_DBG_THREAD64,   "Prefer 64-thread wave size (when available)"},
+ #if MESA_DEBUG
+@@ -214,6 +215,11 @@ __debug_init(void)
+       ir3_shader_debug |= IR3_DBG_NOCACHE;
+    }
+ 
++   if (!debug_get_bool_option("TU_UBO_SUBVEC4_LDC", true) ||
++       debug_get_bool_option("IR3_NO_UBO_SUBVEC4_LDC", false)) {
++      ir3_shader_debug |= IR3_DBG_NOUBOSUBVEC4LDC;
++   }
++
+    ir3_shader_bisect_init();
+ }
+ 
+diff --git a/src/freedreno/ir3/ir3_compiler.h b/src/freedreno/ir3/ir3_compiler.h
+index a56d28a..8aaa3e0 100644
+--- a/src/freedreno/ir3/ir3_compiler.h
++++ b/src/freedreno/ir3/ir3_compiler.h
+@@ -332,6 +332,7 @@ enum ir3_shader_debug {
+    IR3_DBG_RAMSGS = BITFIELD_BIT(23),
+    IR3_DBG_NOALIASTEX = BITFIELD_BIT(24),
+    IR3_DBG_NOALIASRT = BITFIELD_BIT(25),
++   IR3_DBG_NOUBOSUBVEC4LDC = BITFIELD_BIT(26),
+ };
+ 
+ extern enum ir3_shader_debug ir3_shader_debug;
+diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compiler_nir.c
+index 72539a1..e95135e 100644
+--- a/src/freedreno/ir3/ir3_compiler_nir.c
++++ b/src/freedreno/ir3/ir3_compiler_nir.c
+@@ -1410,15 +1410,37 @@ emit_intrinsic_load_ubo_ldc(struct ir3_context *ctx, nir_intrinsic_instr *intr,
+    assert(nir_intrinsic_base(intr) == 0);
+ 
+    unsigned ncomp = intr->num_components;
++   unsigned comp = nir_intrinsic_component(intr);
+    bool use_shared = !intr->def.divergent && ctx->compiler->info->props.has_scalar_alu;
++   /* Adreno 7xx (a7xx_gen1) corrupts 8-row pixel bands on divergent indirect
++    * sub-vec4 fragment-shader UBO ldc loads (e.g. Pokemon S/V hair edges).
++    * Widen 32-bit divergent indirect sub-vec4 FS UBO loads to ldc.offset0.4
++    * and extract [comp .. comp + ncomp - 1]. Hardware UBO ranges are already
++    * quantized in 16-byte vec4 units and UBO base alignment is >= 64 bytes,
++    * so reading the enclosing 32-bit vec4 is alignment- and bounds-safe.
++    */
++   bool widen_vec4 = ctx->compiler->gen == 7 &&
++                     ctx->so->type == MESA_SHADER_FRAGMENT &&
++                     !(ir3_shader_debug & IR3_DBG_NOUBOSUBVEC4LDC) &&
++                     !use_shared &&
++                     !nir_src_is_const(intr->src[1]) &&
++                     intr->def.bit_size == 32 &&
++                     (ncomp < 4 || comp != 0) &&
++                     comp + ncomp <= 4;
+    struct ir3_instruction *offset =
+       ir3_get_src_shared(ctx, &intr->src[1], use_shared)[0];
+    struct ir3_instruction *idx =
+       ir3_get_src_shared(ctx, &intr->src[0], use_shared)[0];
+    struct ir3_instruction *ldc = ir3_LDC(b, idx, 0, offset, 0);
+-   ldc->dsts[0]->wrmask = MASK(ncomp);
+-   ldc->cat6.iim_val = ncomp;
+-   ldc->cat6.d = nir_intrinsic_component(intr);
++   if (widen_vec4) {
++      ldc->dsts[0]->wrmask = MASK(4);
++      ldc->cat6.iim_val = 4;
++      ldc->cat6.d = 0;
++   } else {
++      ldc->dsts[0]->wrmask = MASK(ncomp);
++      ldc->cat6.iim_val = ncomp;
++      ldc->cat6.d = comp;
++   }
+    ldc->cat6.type = utype_def(&intr->def);
+ 
+    ir3_handle_bindless_cat6(ldc, intr->src[0]);
+@@ -1431,7 +1453,10 @@ emit_intrinsic_load_ubo_ldc(struct ir3_context *ctx, nir_intrinsic_instr *intr,
+       ldc->flags |= IR3_INSTR_U;
+    }
+ 
+-   ir3_split_dest(b, dst, ldc, 0, ncomp);
++   if (widen_vec4)
++      ir3_split_dest(b, dst, ldc, comp, ncomp);
++   else
++      ir3_split_dest(b, dst, ldc, 0, ncomp);
+ }
+ 
+ static void
