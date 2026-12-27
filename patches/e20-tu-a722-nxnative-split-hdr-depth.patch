@@ -1,0 +1,55 @@
+Subject: [PATCH] tu/a722: keep split nxnative HDR and D24S8 reloads direct
+
+On the Android KGSL A722, GPU timeouts can occur on unqueried
+multi-tile reloads of an R11G11B10 target and stored D24S8. The
+stalled batch has one tiled pass. Its last observed CP marker is
+the next direct pass with one draw and LRZ enabled.
+
+The bandwidth autotuner can choose to tile only one slice. Keep
+these dynamic-rendering reloads direct before allocating a sample
+or updating its bandwidth history. Preserve explicit overrides,
+non-nxnative engines, other formats, transient, multisampled,
+input-read and feedback passes. No new GPU waits or diagnostic I/O.
+
+Generated-by: LLM
+---
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -2502,6 +2502,36 @@
+          return forced("A722 queried color store", render_mode::SYSMEM);
+    }
+ 
++   /* In a split sequence of loaded and stored packed HDR and D24S8
++    * targets, the A722 bandwidth tuner may select tiled rendering for
++    * just one slice. Keep that pair direct across the reload boundary.
++    */
++   if (device->is_a722_nxnative && small_gmem &&
++       pass == &cmd_buffer->dynamic_pass && tile_count > 1 &&
++       pass->attachment_count == 2 && pass->subpass_count == 1 &&
++       pass->subpasses[0].color_count == 1 &&
++       !has_gmem_input_att && !has_transient_msaa_resolve &&
++       config.is_enabled(algorithm::BANDWIDTH) &&
++       !config.test(mod_flag::BIG_GMEM)) {
++      const auto &sp = pass->subpasses[0];
++      const uint32_t c = sp.color_attachments[0].attachment;
++      const uint32_t z = sp.depth_stencil_attachment.attachment;
++      if (c < pass->attachment_count && z < pass->attachment_count &&
++          !sp.feedback_loop_color && !sp.feedback_loop_ds &&
++          !sp.feedback_invalidate) {
++         const auto &color = pass->attachments[c];
++         const auto &depth = pass->attachments[z];
++         if (color.format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
++             depth.format == VK_FORMAT_D24_UNORM_S8_UINT &&
++             color.samples == VK_SAMPLE_COUNT_1_BIT &&
++             depth.samples == VK_SAMPLE_COUNT_1_BIT &&
++             !color.will_be_resolved && !depth.will_be_resolved &&
++             color.load && color.store && depth.load && depth.store)
++            return forced("A722 packed HDR depth reload", render_mode::SYSMEM);
++      }
++   }
++
++
+    bool tune_small_a722 = false;
+    if (small_gmem && config.is_enabled(algorithm::BANDWIDTH) && rp_state->drawcall_count >= 1) {
+       if (has_gmem_input_att || has_transient_msaa_resolve) {

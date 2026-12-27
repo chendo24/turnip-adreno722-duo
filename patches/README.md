@@ -73,7 +73,7 @@ BUILD_VERSION=test PATCH_ONLY=1 BUILD_TARGET=glibc bash turnip_builder.sh   # in
 This clones Mesa and applies everything, then stops before downloading the
 NDK or compiling.
 
-## Active patch list (163 applied patches and one read-only guard)
+## Active patch list (165 applied patches and one read-only guard)
 
 | Patch | Purpose |
 |---|---|
@@ -241,3 +241,5 @@ NDK or compiling.
 | `e17-tu-vk-khr-maintenance10-mr46726.patch` | Backport Mesa MR `!46726` (`VK_KHR_maintenance10`, including A7xx overlap-flush, depth/stencil feedback late-Z, and depth/stencil resolve averaging fixes). |
 | `e18-tu-lockfree-shader-binary-copy-mr47572.patch` | Backport Mesa MR `!47572` (`5775319f` + `b7f3f23c34`): 4-slot suballocator pool and copying shader binaries outside the suballocator lock. |
 | `e19-tu-a722-nxnative-queried-hardening.patch` | Harden Adreno 722 (`0x43020100`) `nxnative` occlusion-queried render passes: include 1-tile queried depth-only (`c13`) and 1-color+depth (`c22`) stores on the direct path (leaving MRT/color-only untouched), restore the pre-`d01` end-of-pass CCU/UCHE flush + WFI on `nxnative` queried SYSMEM passes while preserving `d02` OQ batching, and cache `device->is_a722_nxnative` once in `tu_CreateDevice()`. |
+| `e20-tu-a722-nxnative-split-hdr-depth.patch` | On A722 with the nxnative engine, keep multi-tile dynamic passes that reload and store both R11G11B10 and D24S8 in direct rendering. This avoids switching modes between slices during the opening escape in Echoes of Wisdom. See [measurements and limits](../benchmarks/15.4.1.md). |
+| `e21-tu-duo-log-version-15-4-1.patch` | Identify the 15.4.1 build in the existing driver log. Like e13 this edits a file created by an earlier patch. Verify the version in the compiled library and in game logs. |

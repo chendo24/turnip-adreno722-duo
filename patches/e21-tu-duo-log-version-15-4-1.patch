@@ -1,0 +1,18 @@
+Subject: [PATCH] tu: identify 15.4.1 in the bounded KGSL log
+
+Keep the existing event schema and incident budgets.
+
+Generated-by: LLM
+---
+diff --git a/src/freedreno/vulkan/tu_duo_log.cc b/src/freedreno/vulkan/tu_duo_log.cc
+--- a/src/freedreno/vulkan/tu_duo_log.cc
++++ b/src/freedreno/vulkan/tu_duo_log.cc
+@@ -40,7 +40,7 @@
+    char line[480];
+    auto &log = dev->duo;
+    const uint64_t now = os_time_get_nano();
+-   int n = snprintf(line, sizeof(line), "[TurnipDuo] v=15.4 t_ms=%" PRIu64 " ",
++   int n = snprintf(line, sizeof(line), "[TurnipDuo] v=15.4.1 t_ms=%" PRIu64 " ",
+                     (now - log.born) / 1000000);
+    if (n > 0 && n < (int)sizeof(line) - 2) {
+       va_list ap;
